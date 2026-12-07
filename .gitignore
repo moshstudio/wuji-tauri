@@ -32,3 +32,4 @@ test.js
 examples/
 .venv
 .env
+tmp/

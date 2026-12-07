@@ -102,7 +102,6 @@ abstract class CmsVideoExtension extends VideoExtension {
   sensitiveTypeKeywords: string[] = ['伦理', '福利', '情色', '成人'];
 
   /**
-   * cd
    * 可选的代理请求 headers
    *
    * 在 getPlayUrl 中，调用 getM3u8ProxyUrl / getProxyUrl 时会携带这些 headers。
@@ -115,17 +114,23 @@ abstract class CmsVideoExtension extends VideoExtension {
    */
   proxyHeaders?: Record<string, string>;
 
+  /** 分类 Tab 缓存天数；仅存 type_id/type_name，不含列表正文 */
+  protected displayClassesCacheDays = 3;
+
   public constructor() {
     super();
   }
 
   /**
    * 从 CMS 列表项转换为 VideoItem
+   * 部分站点的 ac=list 也会带封面等字段，这里尽量兼容。
    */
   protected cmsListItemToVideoItem(item: CmsVodListItem): VideoItem {
+    const detail = item as Partial<CmsVodDetailItem>;
     return {
       id: String(item.vod_id),
       title: item.vod_name,
+      cover: detail.vod_pic || undefined,
       tags: item.type_name || undefined,
       latestUpdate: item.vod_time || undefined,
       status: item.vod_remarks || undefined,
@@ -278,23 +283,30 @@ abstract class CmsVideoExtension extends VideoExtension {
 
   // ============ VideoExtension 抽象方法实现 ============
 
-  private get _validClassesStorageKey(): string {
-    return `cms_validClasses_${this.name}_${this.id}_${btoa(this.baseUrl)}`;
+  private get _displayClassesStorageKey(): string {
+    // v2：改为「顶级探活选 Tab」，不再全量 detail 探活；换 key 使旧缓存失效
+    return `cms_displayClasses_v2_${this.name}_${this.id}_${btoa(this.baseUrl)}`;
   }
 
-  private _getValidClassesFromStorage(): CmsClassItem[] | null {
+  private _getDisplayClassesFromStorage(): CmsClassItem[] | null {
     try {
-      const raw = localStorage.getItem(this._validClassesStorageKey);
-      if (raw) {
-        const data = JSON.parse(raw);
-        const today = new Date().toDateString();
-        if (data.date === today && Array.isArray(data.classes)) {
-          return data.classes;
-        }
-        else {
-          localStorage.removeItem(this._validClassesStorageKey);
-        }
+      const raw = localStorage.getItem(this._displayClassesStorageKey);
+      if (!raw)
+        return null;
+      const data = JSON.parse(raw) as {
+        savedAt?: number;
+        classes?: CmsClassItem[];
+      };
+      const savedAt = Number(data.savedAt) || 0;
+      const maxAgeMs = this.displayClassesCacheDays * 24 * 60 * 60 * 1000;
+      if (
+        savedAt > 0
+        && Date.now() - savedAt < maxAgeMs
+        && Array.isArray(data.classes)
+      ) {
+        return data.classes;
       }
+      localStorage.removeItem(this._displayClassesStorageKey);
     }
     catch {
       // ignore
@@ -302,12 +314,18 @@ abstract class CmsVideoExtension extends VideoExtension {
     return null;
   }
 
-  private _setValidClassesToStorage(classes: CmsClassItem[]) {
+  private _setDisplayClassesToStorage(classes: CmsClassItem[]) {
     try {
-      const today = new Date().toDateString();
       localStorage.setItem(
-        this._validClassesStorageKey,
-        JSON.stringify({ date: today, classes }),
+        this._displayClassesStorageKey,
+        JSON.stringify({
+          savedAt: Date.now(),
+          classes: classes.map(cls => ({
+            type_id: cls.type_id,
+            type_pid: cls.type_pid,
+            type_name: cls.type_name,
+          })),
+        }),
       );
     }
     catch {
@@ -344,15 +362,96 @@ abstract class CmsVideoExtension extends VideoExtension {
     }
   }
 
+  private _isTopClass(cls: CmsClassItem): boolean {
+    return cls.type_pid === undefined || cls.type_pid === null || Number(cls.type_pid) === 0;
+  }
+
+  private _filterSensitiveClasses(classes: CmsClassItem[]): CmsClassItem[] {
+    if (!this.filterSensitiveTypes)
+      return classes;
+    return classes.filter(
+      cls =>
+        !this.sensitiveTypeKeywords.some(keyword =>
+          cls.type_name.includes(keyword),
+        ),
+    );
+  }
+
+  private _persistClassMap(classes: CmsClassItem[]) {
+    if (classes.length === 0)
+      return;
+    const newClassMap: Record<string, number> = { ...this._classMap };
+    for (const cls of classes)
+      newClassMap[cls.type_name] = cls.type_id;
+    this._classMap = newClassMap;
+  }
+
+  /**
+   * 轻量探活：只用 ac=list，避免拉回播放地址等大字段。
+   */
+  private async _probeCategoryHasData(typeId: number): Promise<boolean> {
+    try {
+      const probeData = await this.fetchCmsApi({
+        ac: 'list',
+        t: typeId,
+        pg: 1,
+      });
+      return !!(
+        probeData
+        && (probeData.total > 0
+          || (probeData.list && probeData.list.length > 0))
+      );
+    }
+    catch {
+      return false;
+    }
+  }
+
+  /**
+   * 选择用于 Tab 展示的分类：
+   * - 有顶级分类时，只探第一个顶级分类
+   *   - 有数据 → 用顶级分类作 Tab
+   *   - 无数据 → 降级用子分类作 Tab
+   * - 无层级信息时，直接使用全部 class
+   */
+  private async _resolveDisplayClasses(
+    classes: CmsClassItem[],
+  ): Promise<CmsClassItem[]> {
+    const topClasses = classes.filter(cls => this._isTopClass(cls));
+    const subClasses = classes.filter(cls => !this._isTopClass(cls));
+
+    if (topClasses.length === 0)
+      return classes;
+
+    if (subClasses.length === 0)
+      return topClasses;
+
+    const topHasData = await this._probeCategoryHasData(topClasses[0].type_id);
+    return topHasData ? topClasses : subClasses;
+  }
+
+  private async _ensureClassMap(typeName?: string): Promise<number | undefined> {
+    if (typeName) {
+      const cached = this._classMap[typeName];
+      if (cached)
+        return cached;
+    }
+    else if (Object.keys(this._classMap).length > 0) {
+      return undefined;
+    }
+
+    const initData = await this.fetchCmsApi({ ac: 'list' });
+    const classes = initData?.class || [];
+    this._persistClassMap(classes);
+    return typeName ? this._classMap[typeName] : undefined;
+  }
+
   /**
    * 1. 首页推荐（懒加载模式）
    *
-   * - 当 type 为空时：获取所有分类，返回 VideoList[]，每个分类的 list 为空。
-   *   会先用第一个顶级分类试探性请求，判断该 CMS 源是否支持顶级分类查询：
-   *   - 支持：使用顶级分类作为 Tab
-   *   - 不支持：降级使用子分类作为 Tab
-   *   前端 Tab 渲染时会通过 @rendered 事件触发加载具体分类的数据。
-   * - 当 type 有值时（分类名称）：查找对应的 type_id，请求该分类的数据。
+   * - 当 type 为空时：获取分类并选出 Tab（最多 1 次轻量探活），返回空 list 骨架。
+   *   前端 Tab 渲染/切换时再按 type 懒加载具体数据。
+   * - 当 type 有值时：查找对应 type_id，请求该分类列表。
    */
   async getRecommendVideos(
     pageNo?: number,
@@ -361,102 +460,52 @@ abstract class CmsVideoExtension extends VideoExtension {
     pageNo ||= 1;
 
     if (!type) {
-      // 检查每天缓存的有效分类
-      let displayClasses = this._getValidClassesFromStorage();
+      let displayClasses = this._getDisplayClassesFromStorage();
 
       if (!displayClasses) {
-        // 无指定分类（首页推荐）：获取分类列表
         const initData = await this.fetchCmsApi({ ac: 'list' });
         const classes = initData?.class || [];
+        this._persistClassMap(classes);
 
-        if (classes.length > 0) {
-          // 缓存分类名称 → ID 的映射（整体赋值以触发 setter 持久化）
-          const newClassMap: Record<string, number> = { ...this._classMap };
-          for (const cls of classes) {
-            newClassMap[cls.type_name] = cls.type_id;
-          }
-          this._classMap = newClassMap;
-        }
-
-        if (classes.length === 0) {
+        if (classes.length === 0)
           return this.fetchCategoryVideos(pageNo);
-        }
 
-        const validClasses: CmsClassItem[] = [];
-        const batchSize = 5;
-        for (let i = 0; i < classes.length; i += batchSize) {
-          const batch = classes.slice(i, i + batchSize);
-          const results = await Promise.all(
-            batch.map(async (cls) => {
-              try {
-                const probeData = await this.fetchCmsApi({
-                  ac: 'detail',
-                  t: cls.type_id,
-                  pg: 1,
-                });
-                return {
-                  cls,
-                  isValid: !!(
-                    probeData
-                    && (probeData.total > 0
-                      || (probeData.list && probeData.list.length > 0))
-                  ),
-                };
-              }
-              catch {
-                return { cls, isValid: false };
-              }
-            }),
-          );
-          for (const res of results) {
-            if (res.isValid) {
-              validClasses.push(res.cls);
-            }
-          }
-        }
-
-        displayClasses = validClasses;
-        this._setValidClassesToStorage(validClasses);
+        displayClasses = await this._resolveDisplayClasses(classes);
+        this._setDisplayClassesToStorage(displayClasses);
       }
 
-      // 过滤敏感/不适当的分类
-      if (this.filterSensitiveTypes) {
-        displayClasses = displayClasses.filter(
-          cls =>
-            !this.sensitiveTypeKeywords.some(keyword =>
-              cls.type_name.includes(keyword),
-            ),
-        );
-      }
+      displayClasses = this._filterSensitiveClasses(displayClasses);
 
-      if (displayClasses.length === 0) {
+      if (displayClasses.length === 0)
         return this.fetchCategoryVideos(pageNo);
-      }
 
-      // 返回所有分类，list 为空，等待 Tab 渲染时懒加载
       return displayClasses.map(cls => ({
         type: cls.type_name,
         list: [],
         page: pageNo,
       }));
     }
-    else {
-      const typeId = this._classMap[type];
 
-      if (!typeId) {
-        return {
-          list: [],
-          page: 1,
-          totalPage: 1,
-          type,
-        };
-      }
-      return this.fetchCategoryVideos(pageNo, typeId, type);
+    let typeId = this._classMap[type];
+    if (!typeId)
+      typeId = (await this._ensureClassMap(type)) || 0;
+
+    if (!typeId) {
+      return {
+        list: [],
+        page: 1,
+        totalPage: 1,
+        type,
+      };
     }
+    return this.fetchCategoryVideos(pageNo, typeId, type);
   }
 
   /**
-   * 获取指定分类的视频列表
+   * 获取指定分类的视频列表。
+   *
+   * 使用 ac=detail：不少站点的 ac=list 不含封面（vod_pic），列表页需要封面。
+   * 相对冷启动全量探活，这里只在用户打开某个 Tab 时请求一页，可接受。
    */
   protected async fetchCategoryVideos(
     pageNo: number,
@@ -468,9 +517,8 @@ abstract class CmsVideoExtension extends VideoExtension {
       pg: pageNo,
     };
 
-    if (typeId) {
+    if (typeId)
       params.t = typeId;
-    }
 
     const data = await this.fetchCmsApi(params);
     if (!data || !data.list)
@@ -491,6 +539,8 @@ abstract class CmsVideoExtension extends VideoExtension {
 
   /**
    * 2. 搜索
+   *
+   * 同样使用 ac=detail，保证搜索结果有封面与基础详情字段。
    */
   async search(keyword: string, pageNo?: number): Promise<VideosList | null> {
     const data = await this.fetchCmsApi({
