@@ -678,6 +678,19 @@ pub async fn download_m3u8_to_path<R: Runtime>(
             &save_path_buf,
             chunk_index,
         );
+
+        // 合集按剧集计数。合并成功后必须写入 completed_chunks，
+        // 否则前端会把已落盘的剧集当成“全部失败”。
+        let mut inner = manager.lock().await;
+        if let Some(task) = inner.get_task_mut(&task_id) {
+            if matches!(task.status, TaskStatus::Downloading | TaskStatus::Pending) {
+                task.completed_chunks.insert(chunk_index);
+                task.chunk_progress.insert(chunk_index, 1.0);
+                let task_clone = task.clone();
+                inner.save_tasks();
+                let _ = app.emit("download-progress", task_clone);
+            }
+        }
     }
 
     log::info!("[M3U8] Video merged and saved to: {:?}", save_path_buf);

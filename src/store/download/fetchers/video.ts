@@ -201,7 +201,9 @@ export async function doRunVideoCollectionFetcher(
       }
 
       if (downloaded && isTaskRunning(deps.getTasks(), taskId)) {
-        // 分片落盘成功后后端已写入 completed_chunks，这里不重复标记
+        // HTTP 分片会在落盘时写入；M3U8 合集以前只更新了进度。
+        // 这里再标记一次，避免收尾时 completedChunks 仍为空。
+        await invokePlugin('mark_chunk_completed', { taskId, index: i });
       }
     }
     catch (e) {
