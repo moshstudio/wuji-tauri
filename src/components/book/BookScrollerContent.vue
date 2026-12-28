@@ -1,16 +1,24 @@
 <script setup lang="ts">
 import type { LoadedChapter } from '@/hooks/useBookReadScroll';
+import { computed } from 'vue';
 import { useBookStore, useTTSStore } from '@/store';
 
 defineProps<{
   loadedChapters: LoadedChapter[];
-  activeChapterId?: string;
-  ttsActiveChapterId?: string;
-  currentPIndex?: number;
 }>();
 
 const bookStore = useBookStore();
 const ttsStore = useTTSStore();
+const reading = computed(() => ttsStore.isReading ? ttsStore.speakingParagraph : undefined);
+const typography = computed(() => ({
+  'fontFamily': bookStore.fontFamily,
+  'fontSize': `${bookStore.fontSize}px`,
+  'fontWeight': bookStore.fontWeight,
+  'lineHeight': bookStore.lineHeight,
+  '--paragraph-gap': `${bookStore.readPGap}px`,
+  '--heading-weight': Math.min(bookStore.fontWeight + 200, 900),
+  '--heading-height': bookStore.lineHeight * 1.3,
+}));
 </script>
 
 <template>
@@ -18,35 +26,14 @@ const ttsStore = useTTSStore();
     v-for="lc in loadedChapters"
     :key="lc.chapter.id"
     :data-chapter-id="lc.chapter.id"
-    class="chapter-wrapper"
+    class="chapter-wrapper" :style="typography"
   >
     <!-- 章节段落 -->
     <p
       v-for="(p, index) in lc.paragraphs"
-      :key="`${lc.chapter.id}-${index}`"
+      :key="index"
       :data-p-index="index"
-      :class="[
-        `index-${index}`,
-        index === 0 ? 'text-2xl font-bold text-center' : '',
-      ]"
-      :style="{
-        fontSize: index === 0 ? `${bookStore.fontSize * 1.3}px` : `${bookStore.fontSize}px`,
-        fontWeight: index === 0 ? Math.min(bookStore.fontWeight + 200, 900) : bookStore.fontWeight,
-        fontFamily: bookStore.fontFamily,
-        lineHeight: index === 0 ? bookStore.lineHeight * 1.3 : bookStore.lineHeight,
-        paddingTop: index === 0 ? '0px' : `${bookStore.readPGap}px`,
-        paddingBottom: index === 0 ? `${bookStore.readPGap * 1.3}px` : '0px',
-        textIndent: index === 0 ? '0' : '2em',
-        textAlign: index === 0 ? 'center' : 'justify',
-        textAlignLast: 'auto',
-        backgroundColor:
-          ttsStore.isReading
-          && ttsStore.scrollReadingContent?.chapterId === lc.chapter.id
-          && ttsStore.scrollReadingContent?.index === index
-            ? 'rgba(255, 165, 0, 0.3)'
-            : 'transparent',
-        transition: 'background-color 0.3s ease',
-      }"
+      :class="{ speaking: reading?.chapterId === lc.chapter.id && reading?.index === index }"
     >
       {{ p }}
     </p>
@@ -66,5 +53,23 @@ const ttsStore = useTTSStore();
 <style scoped>
 .chapter-wrapper {
   width: 100%;
+}
+.chapter-wrapper p {
+  text-indent: 2em;
+  padding-top: var(--paragraph-gap);
+  text-align: justify;
+  overflow-wrap: anywhere;
+  transition: background-color 0.3s ease;
+}
+.chapter-wrapper p:first-child {
+  font-size: 1.3em;
+  font-weight: var(--heading-weight);
+  line-height: var(--heading-height);
+  padding: 0 0 calc(var(--paragraph-gap) * 1.3);
+  text-align: center;
+  text-indent: 0;
+}
+.speaking {
+  background-color: rgba(255, 165, 0, 0.3);
 }
 </style>

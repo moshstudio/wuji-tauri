@@ -1,7 +1,6 @@
 import { joinSongArtists } from '@wuji-tauri/components';
 import kuwoMusic from './kuwoMusic';
 import miguMusic from './miguMusic';
-import { lyric as neteaseLyric, search as neteaseSearch } from './neteaseMusic';
 
 const cache = new Map<string, Lyric>();
 
@@ -20,6 +19,7 @@ export async function getLyric(
   }
   else {
     const lyricFromNetease = async (): Promise<string | null> => {
+      const { lyric: neteaseLyric, search: neteaseSearch } = await import('./neteaseMusic');
       const res = await neteaseSearch(songName);
       const t = await res.text();
       const songs: { id: number; name: string; artists: string }[] = JSON.parse(

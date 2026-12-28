@@ -88,6 +88,11 @@ export function createKVStore(name?: string) {
         await store?.delete(key);
       }
 
+      async flush(): Promise<void> {
+        await this.load();
+        await store!.save();
+      }
+
       async clear(): Promise<void> {
         if (!this.loaded) {
           await this.load();

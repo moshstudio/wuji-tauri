@@ -4,6 +4,7 @@ use crate::download_manager::engine::utils::{
 use crate::download_manager::error::{Error, Result};
 use crate::download_manager::task::TaskStatus;
 use crate::download_manager::DownloadManager;
+use futures_util::{stream, StreamExt};
 use m3u8_rs::Playlist;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -110,6 +111,9 @@ pub async fn start_m3u8_download<R: Runtime>(
                     let path = entry.path();
                     if path.is_file() && path.extension().map_or(false, |e| e == "ts") {
                         if let Ok(meta) = entry.metadata() {
+                            if meta.len() == 0 {
+                                continue;
+                            }
                             physical_size += meta.len();
                             if let Some(file_stem) = path.file_stem() {
                                 if let Ok(idx) = file_stem.to_string_lossy().parse::<u32>() {
@@ -173,9 +177,7 @@ pub async fn start_m3u8_download<R: Runtime>(
         if let Some(task) = inner.get_task_mut(&task_id) {
             task.status = TaskStatus::Completed;
             task.chunk_progress.clear();
-            if task.total_size == 0 {
-                task.total_size = task.downloaded_size;
-            }
+            task.total_size = task.downloaded_size;
             let task_clone = task.clone();
             inner.save_tasks();
             let _ = app.emit("download-progress", task_clone.clone());
@@ -388,23 +390,24 @@ pub async fn download_m3u8_to_path<R: Runtime>(
     }
 
     // 3. 并行下载分片
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(5));
-    let mut segment_futures = Vec::new();
-
     // 统计初始已存在的分片数，用于恢复下载时的进度计算
     let mut initial_completed = 0;
     for i in 0..total_segments {
         let temp_file = temp_dir.join(format!("{:06}.ts", i));
-        if temp_file.exists() {
+        if temp_file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
             initial_completed += 1;
         }
     }
     let completed_segments_count = Arc::new(std::sync::atomic::AtomicU32::new(initial_completed));
 
-    for (i, segment) in segments.iter().enumerate() {
+    // 只创建正在下载的分片请求，暂停或移除父任务时一并释放。
+    let downloads = stream::iter(segments.into_iter().enumerate()).map(|(i, segment)| {
         let segment_url = base_url
             .join(&segment.uri)
-            .map_err(|_| Error::Other(format!("解析分片 URL 失败: {}", segment.uri)))?;
+            .map_err(|_| Error::Other(format!("解析分片 URL 失败: {}", segment.uri)));
 
         let client = client.clone();
         let headers = headers.clone();
@@ -412,11 +415,10 @@ pub async fn download_m3u8_to_path<R: Runtime>(
         let app = app.clone();
         let manager = manager.clone();
         let task_id = task_id.clone();
-        let semaphore = semaphore.clone();
         let completed_segments_count = completed_segments_count.clone();
 
-        segment_futures.push(tokio::spawn(async move {
-            let _permit = semaphore.acquire().await.unwrap();
+        async move {
+            let segment_url = segment_url?;
 
             if !is_task_downloading(&manager, &task_id).await {
                 return Err(Error::TaskStopped);
@@ -425,7 +427,10 @@ pub async fn download_m3u8_to_path<R: Runtime>(
             let temp_file = temp_dir.join(format!("{:06}.ts", i));
             let temp_file_dl = temp_dir.join(format!("{:06}.ts.dl", i));
 
-            if !temp_file.exists() {
+            let already_downloaded = temp_file
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() > 0);
+            if !already_downloaded {
                 let mut retry_count = 0;
                 let max_retries = 5;
                 let mut success = false;
@@ -512,6 +517,12 @@ pub async fn download_m3u8_to_path<R: Runtime>(
                                 }
                             }
                             file.flush().await?;
+                            super::http::validate_length(
+                                file.metadata().await?.len(),
+                                total_seg_size,
+                            )?;
+                            drop(file);
+                            fs::rename(&temp_file_dl, &temp_file).await?;
                             Ok::<(), Error>(())
                         } else {
                             Err(Error::Other(format!("HTTP {}", resp.status())))
@@ -519,12 +530,7 @@ pub async fn download_m3u8_to_path<R: Runtime>(
                     }
                     .await;
 
-                    if download_res.is_ok() {
-                        let _ = fs::rename(&temp_file_dl, &temp_file).await;
-                        success = true;
-                        break;
-                    } else {
-                        let err = download_res.unwrap_err();
+                    if let Err(err) = download_res {
                         // 任务已删除/暂停，或临时目录被清理：静默退出，避免删除后仍刷屏重试
                         if matches!(err, Error::TaskStopped)
                             || (!is_task_downloading(&manager, &task_id).await)
@@ -555,6 +561,9 @@ pub async fn download_m3u8_to_path<R: Runtime>(
                             retry_count,
                             err
                         );
+                    } else {
+                        success = true;
+                        break;
                     }
 
                     retry_count += 1;
@@ -569,8 +578,11 @@ pub async fn download_m3u8_to_path<R: Runtime>(
 
             // 更新完成状态
             {
-                let count =
-                    completed_segments_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let count = if already_downloaded {
+                    completed_segments_count.load(std::sync::atomic::Ordering::SeqCst)
+                } else {
+                    completed_segments_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                };
                 let mut inner = manager.lock().await;
                 let now = std::time::Instant::now();
                 let should_emit = inner
@@ -614,21 +626,17 @@ pub async fn download_m3u8_to_path<R: Runtime>(
             }
 
             Ok(())
-        }));
-    }
-
-    let mut stopped = false;
-    for result in futures_util::future::join_all(segment_futures).await {
-        match result {
-            Ok(Ok(())) => {}
-            Ok(Err(Error::TaskStopped)) => stopped = true,
-            Ok(Err(e)) => return Err(e),
-            Err(e) => return Err(Error::Other(format!("线程执行失败: {}", e))),
         }
+    });
+    let mut pending = downloads.buffer_unordered(5);
+    let mut result = Ok(());
+    while let Some(segment) = pending.next().await {
+        if matches!(segment, Err(Error::TaskStopped)) {
+            return Err(Error::TaskStopped);
+        }
+        result = result.and(segment);
     }
-    if stopped {
-        return Err(Error::TaskStopped);
-    }
+    result?;
 
     // 4. 合并分片 (并执行解密)
     log::info!("[M3U8] All segments downloaded. Starting merger & decryption...");
@@ -636,12 +644,13 @@ pub async fn download_m3u8_to_path<R: Runtime>(
         fs::create_dir_all(parent).await?;
     }
 
+    let merged_file = temp_dir.join("merged.part");
     {
         let mut out_file: fs::File = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .open(&save_path_buf)
+            .open(&merged_file)
             .await?;
 
         for i in 0..total_segments {
@@ -656,7 +665,13 @@ pub async fn download_m3u8_to_path<R: Runtime>(
 
             out_file.write_all(&content).await?;
         }
+        out_file.flush().await?;
+        super::http::validate_length(out_file.metadata().await?.len(), None)?;
     }
+    if !is_task_downloading(&manager, &task_id).await {
+        return Err(Error::TaskStopped);
+    }
+    fs::rename(merged_file, &save_path_buf).await?;
 
     // 5. 完成清理
     let mut retry = 0;

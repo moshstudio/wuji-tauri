@@ -130,29 +130,26 @@ defineExpose({
         />
       </div>
       <ResponsiveGrid2 min-width="80" max-width="100">
-        <template
+        <div
           v-for="(photo, index) in result?.list"
           :key="photo.id || index"
+          class="active-bg-scale relative flex flex-col rounded-lg p-1"
         >
-          <div
-            class="relative flex transform cursor-pointer select-none flex-col rounded-lg transition-all duration-100 active:scale-[0.98]"
+          <LoadImage
+            fit="cover"
+            :src="
+              typeof photo.cover === 'string' ? photo.cover : photo.cover[0]
+            "
+            :headers="photo.coverHeaders || undefined"
+            class="h-full w-full"
+          />
+          <p
+            v-if="photo.title"
+            class="truncate py-1 text-center text-xs text-[var(--van-text-color)]"
           >
-            <LoadImage
-              fit="cover"
-              :src="
-                typeof photo.cover === 'string' ? photo.cover : photo.cover[0]
-              "
-              :headers="photo.coverHeaders || undefined"
-              class="h-full w-full"
-            />
-            <p
-              v-if="photo.title"
-              class="truncate py-1 text-center text-xs text-[var(--van-text-color)]"
-            >
-              {{ photo.title }}
-            </p>
-          </div>
-        </template>
+            {{ photo.title }}
+          </p>
+        </div>
       </ResponsiveGrid2>
     </div>
   </div>

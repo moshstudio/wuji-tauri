@@ -1,0 +1,100 @@
+/* Vant 的浮层会挂载到 body，主题色和派生颜色统一在根节点定义。 */
+:root:root {
+  --van-background: #f6f6f5;
+  --van-background-2: #fff;
+  --van-background-3: #fff;
+  --media-field: #f0f1f2;
+  --van-border-color: #e5e6e7;
+  --media-outline: #cfd2d6;
+  --van-text-color: #202124;
+  --van-text-color-2: #54585f;
+  --van-text-color-3: #666b72;
+  --van-primary-color: #195eb5;
+  --media-solid: #1765c7;
+  --media-success-solid: #187553;
+  --media-danger-solid: #be364b;
+  --media-warning-solid: #995813;
+  --van-success-color: var(--media-success-solid);
+  --van-danger-color: var(--media-danger-solid);
+  --van-warning-color: var(--media-warning-solid);
+  --media-photo: #11766f;
+  --media-song: #7254b3;
+  --media-book: #9c531f;
+  --media-comic: #ab426f;
+  --media-video: #3862af;
+}
+
+:root.van-theme-dark {
+  --van-background: #141516;
+  --van-background-2: #1d1e20;
+  --van-background-3: #282a2d;
+  --media-field: #292b2f;
+  --van-border-color: #34363a;
+  --media-outline: #54575d;
+  --van-text-color: #f0f0ef;
+  --van-text-color-2: #bfc1c5;
+  --van-text-color-3: #a1a5ac;
+  --van-primary-color: #97baff;
+  --media-solid: #436bc7;
+  --van-success-color: #72d6ad;
+  --van-danger-color: #ff92a1;
+  --van-warning-color: #f3bd7b;
+  --media-photo: #75d2c7;
+  --media-song: #c3a9ff;
+  --media-book: #efb27d;
+  --media-comic: #f299bd;
+  --media-video: #91b9f5;
+}
+
+:root:root {
+  --media-hover: color-mix(in srgb, var(--van-primary-color) 8%, var(--van-background-2));
+  --media-selected: color-mix(in srgb, var(--van-primary-color) 11%, var(--van-background-2));
+  --media-selected-pressed: color-mix(in srgb, var(--van-primary-color) 20%, var(--van-background-2));
+  --media-solid-pressed: color-mix(in srgb, var(--media-solid) 79%, #09152e);
+  --media-photo-soft: color-mix(in srgb, var(--media-photo) 10%, var(--van-background-2));
+  --media-song-soft: color-mix(in srgb, var(--media-song) 10%, var(--van-background-2));
+  --media-book-soft: color-mix(in srgb, var(--media-book) 10%, var(--van-background-2));
+  --media-comic-soft: color-mix(in srgb, var(--media-comic) 10%, var(--van-background-2));
+  --media-video-soft: color-mix(in srgb, var(--media-video) 10%, var(--van-background-2));
+  --van-active-color: color-mix(in srgb, var(--van-primary-color) 16%, var(--van-background-2));
+  --van-button-default-border-color: var(--media-outline);
+  --van-field-right-icon-color: var(--van-text-color-3);
+  --van-cell-right-icon-color: var(--van-text-color-3);
+  --van-search-left-icon-color: var(--van-text-color-3);
+  --van-image-placeholder-background: var(--media-field);
+  --van-image-error-icon-color: var(--van-text-color-3);
+  --van-image-loading-icon-color: var(--van-text-color-3);
+  --van-dialog-has-title-message-text-color: var(--van-text-color-2);
+  --van-slider-inactive-background: var(--media-outline);
+  --van-switch-background: var(--media-outline);
+  --van-checkbox-border-color: var(--media-outline);
+  --van-radio-border-color: var(--media-outline);
+
+  /* 深色界面里的链接需要亮色，白字按钮和勾选控件仍需较深的底色。 */
+  --van-button-primary-background: var(--media-solid);
+  --van-button-primary-border-color: var(--media-solid);
+  --van-button-success-background: var(--media-success-solid);
+  --van-button-danger-background: var(--media-danger-solid);
+  --van-button-warning-background: var(--media-warning-solid);
+  --van-button-success-border-color: var(--media-success-solid);
+  --van-button-danger-border-color: var(--media-danger-solid);
+  --van-button-warning-border-color: var(--media-warning-solid);
+  --van-switch-on-background: var(--media-solid);
+  --van-checkbox-checked-icon-color: var(--media-solid);
+  --van-radio-checked-icon-color: var(--media-solid);
+  --van-tag-primary-color: var(--media-solid);
+  --van-tag-success-color: var(--media-success-solid);
+  --van-tag-danger-color: var(--media-danger-solid);
+  --van-tag-warning-color: var(--media-warning-solid);
+  --van-badge-background: var(--media-danger-solid);
+  --van-progress-pivot-background: var(--media-solid);
+  --van-notify-primary-background: var(--media-solid);
+  --van-notify-success-background: var(--media-success-solid);
+  --van-notify-danger-background: var(--media-danger-solid);
+  --van-notify-warning-background: var(--media-warning-solid);
+}
+
+:root .van-button--plain.van-button--primary { color: var(--van-primary-color); }
+:root .van-button--plain.van-button--success { color: var(--van-success-color); }
+:root .van-button--plain.van-button--danger { color: var(--van-danger-color); }
+:root .van-button--plain.van-button--warning { color: var(--van-warning-color); }

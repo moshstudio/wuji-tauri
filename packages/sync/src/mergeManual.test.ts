@@ -35,7 +35,7 @@ describe('mergeSubscribeSourceData (manual download)', () => {
 });
 
 describe('mergeShelfData (manual download)', () => {
-  it('merges books by id with server winning conflict', () => {
+  it('keeps the most recent reading progress when merging manually', () => {
     const local = [
       {
         id: 'shelf1',
@@ -49,7 +49,34 @@ describe('mergeShelfData (manual download)', () => {
       },
     ];
     const merged = mergeShelfData(local as any, server as any, 'books');
-    assert.equal(merged[0].books[0].book.title, 'S');
+    assert.equal(merged[0].books[0].book.title, 'L');
+    assert.equal(mergeShelfData(server, local, 'books')[0].books[0].book.title, 'L');
+  });
+
+  it('preserves a recent reread and items unique to either device', () => {
+    const local = [{ id: 's', books: [
+      { book: { id: 'A' } },
+      { book: { id: 'C' }, lastReadChapter: { id: '2' }, lastReadTime: 30 },
+    ] }];
+    const remote = [{ id: 's', books: [
+      { book: { id: 'B' } },
+      { book: { id: 'C' }, lastReadChapter: { id: '5' }, lastReadTime: 5 },
+    ] }];
+    const result = mergeShelfData(local, remote, 'books')[0].books;
+    assert.deepEqual(result.map((item: any) => item.book.id).sort(), ['A', 'B', 'C']);
+    assert.equal(result.find((item: any) => item.book.id === 'C').lastReadChapter.id, '2');
+    assert.equal(remote[0].books.length, 2);
+  });
+
+  it('uses the latest position for video and comics and keeps local ties', () => {
+    for (const key of ['videos', 'comics'] as const) {
+      const shelf = (time: number, position: number) => [{
+        id: 's',
+        [key]: [{ [key.slice(0, -1)]: { id: 'v' }, lastReadTime: time, position }],
+      }];
+      assert.equal(mergeShelfData(shelf(1, 70), shelf(5, 10), key)[0][key][0].position, 10);
+      assert.equal(mergeShelfData(shelf(5, 70), shelf(5, 10), key)[0][key][0].position, 70);
+    }
   });
 });
 

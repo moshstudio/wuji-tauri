@@ -1,15 +1,7 @@
+import type { SongShelfType } from '../enums';
 import { Extension, transformResult } from '../baseExtension';
 
-export enum SongShelfType {
-  create = 'create', // 自建歌单
-  like = 'like', // 我喜欢的音乐
-  playlist = 'playlist', // 收藏的歌单
-}
-export enum SongPlayMode {
-  single = 'single', // 单曲循环
-  list = 'list', // 列表循环
-  random = 'random', // 随机播放
-}
+export { SongPlayMode, SongShelfType } from '../enums';
 
 // 歌曲 信息
 export interface SongInfo {
@@ -29,6 +21,8 @@ export interface SongInfo {
   playHeaders?: Record<string, string>;
   flac?: string;
   duration?: number;
+  /** 该曲目仅提供试听片段。 */
+  isTrial?: boolean;
   sourceId: string;
   extra?: Record<string, string>;
 }
@@ -86,6 +80,7 @@ export interface PlaylistInfo {
   extra?: Record<string, string>;
 }
 export interface SongShelf {
+  _sourceScoped?: boolean;
   playlist: PlaylistInfo;
   type: SongShelfType;
   createTime: number;
@@ -103,6 +98,8 @@ export type SongSize = '128k' | '320k' | 'flac' | '';
 
 // 歌曲 url，pic 和 bigPic 表示图片和大图
 export interface SongUrlMap {
+  /** 当前解析出的音频仅为试听片段。 */
+  'isTrial'?: boolean;
   '128k'?: string;
   '128'?: string;
   '320k'?: string;

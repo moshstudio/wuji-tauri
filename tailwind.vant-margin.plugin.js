@@ -14,7 +14,7 @@ function shouldIncludeSpacingKey(key) {
   return !Number.isNaN(n) && n <= 16;
 }
 
-export default plugin(({ addComponents, theme }) => {
+export default plugin(({ addComponents, e, theme }) => {
   const spacing = theme('spacing');
   const insetX = 'var(--van-padding-md)';
   const rules = {};
@@ -23,29 +23,30 @@ export default plugin(({ addComponents, theme }) => {
     if (typeof value !== 'string' || !shouldIncludeSpacingKey(key))
       continue;
 
-    const mt = `.van-cell-group--inset.mt-${key}`;
-    const mb = `.van-cell-group--inset.mb-${key}`;
-    const my = `.van-cell-group--inset.my-${key}`;
-    const m = `.van-cell-group--inset.m-${key}`;
+    const suffix = e(key);
+    const mt = `.van-cell-group--inset.mt-${suffix}`;
+    const mb = `.van-cell-group--inset.mb-${suffix}`;
+    const my = `.van-cell-group--inset.my-${suffix}`;
+    const m = `.van-cell-group--inset.m-${suffix}`;
 
     rules[mt] = { margin: `${value} ${insetX} 0` };
     rules[mb] = { margin: `0 ${insetX} ${value}` };
     rules[my] = { margin: `${value} ${insetX}` };
     rules[m] = { margin: value };
 
-    rules[`.van-button.mt-${key}`] = { marginTop: value };
-    rules[`.van-button.mb-${key}`] = { marginBottom: value };
-    rules[`.van-button.ml-${key}`] = { marginLeft: value };
-    rules[`.van-button.mr-${key}`] = { marginRight: value };
-    rules[`.van-button.mx-${key}`] = {
+    rules[`.van-button.mt-${suffix}`] = { marginTop: value };
+    rules[`.van-button.mb-${suffix}`] = { marginBottom: value };
+    rules[`.van-button.ml-${suffix}`] = { marginLeft: value };
+    rules[`.van-button.mr-${suffix}`] = { marginRight: value };
+    rules[`.van-button.mx-${suffix}`] = {
       marginLeft: value,
       marginRight: value,
     };
-    rules[`.van-button.my-${key}`] = {
+    rules[`.van-button.my-${suffix}`] = {
       marginTop: value,
       marginBottom: value,
     };
-    rules[`.van-button.m-${key}`] = { margin: value };
+    rules[`.van-button.m-${suffix}`] = { margin: value };
   }
 
   addComponents(rules);

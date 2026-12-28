@@ -82,22 +82,18 @@ async function save() {
 </script>
 
 <template>
-  <div class="relative flex h-full w-full flex-col">
+  <div class="media-page relative flex h-full w-full flex-col">
     <MNavBar :title="sourceContent?.name">
       <template #right>
-        <div
-          v-if="isModified"
-          class="p-2 text-[var(--van-nav-bar-text-color)]"
-          @click="save"
-        >
+        <button v-if="isModified" class="media-action" @click="save">
           保存
-        </div>
+        </button>
       </template>
     </MNavBar>
     <div
-      class="flex w-full flex-grow flex-col overflow-y-auto bg-[--van-background-1] p-2"
+      class="flex w-full flex-grow flex-col overflow-y-auto gap-[--media-space] px-[--media-gutter] py-[--media-space]"
     >
-      <van-form ref="formRef" class="px-4 py-1">
+      <van-form ref="formRef" class="shrink-0 border-b border-[--van-border-color] [--van-cell-horizontal-padding:0]">
         <van-field
           v-model="sourceContentName"
           name="name"

@@ -6,7 +6,7 @@ import type {
 } from '@wuji-tauri/source-extension';
 import type { Ref } from 'vue';
 import type Fullscreen from 'xgplayer/es/plugins/fullscreen';
-import _ from 'lodash';
+import { useEventListener } from '@vueuse/core';
 import { storeToRefs } from 'pinia';
 import { nextTick, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
@@ -16,7 +16,6 @@ import LivePreset from 'xgplayer/es/presets/live';
 import MobilePreset from 'xgplayer/es/presets/mobile';
 import BackButtonPlugin from '@/components/media/plugins/backButton';
 import PlaylistButtonPlugin from '@/components/media/plugins/playlistButton';
-import VideoJsPlugin from '@/components/media/plugins/videoJs';
 import VideoNamePlugin from '@/components/media/plugins/videoName';
 import {
   useBackStore,
@@ -24,6 +23,8 @@ import {
   useVideoShelfStore,
 } from '@/store';
 import { activeCastDevice } from '@/utils/cast';
+import { playbackProgress } from '@/utils/playbackProgress';
+import { recordSourceResult } from '@/utils/sourceHealth';
 import { formatEpisodeTitle } from '@/utils/videoEpisode';
 import 'xgplayer/dist/index.min.css';
 
@@ -61,6 +62,12 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
   } = storeToRefs(displayStore);
 
   let playerSetupGen = 0;
+  let flushProgress: (() => void) | undefined;
+  useEventListener(window, 'pagehide', () => flushProgress?.());
+  useEventListener(document, 'visibilitychange', () => {
+    if (document.hidden)
+      flushProgress?.();
+  });
   /** true = 控件常驻；false = 仅在实际播放中允许自动隐藏 */
   const controlsPinned = ref(true);
 
@@ -83,6 +90,8 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
   }
 
   function stopVideoPlayer() {
+    flushProgress?.();
+    flushProgress = undefined;
     const player = videoPlayer.value;
     if (player) {
       try {
@@ -166,7 +175,7 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
   async function createPlayer(video?: VideoUrlMap) {
     pinControls();
     const setupGen = ++playerSetupGen;
-    const volume = videoVolume.value || 1;
+    const volume = videoVolume.value ?? 1;
     const rate = videoPlaybackRate.value || 1;
     stopVideoPlayer();
     await nextTick();
@@ -179,6 +188,18 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
       return;
     }
 
+    // 空壳与明确的 MP4 直链交给原生 video，流媒体才加载 Video.js。
+    const nativeMp4 = video?.type === 'mp4' && /\.mp4(?:[?#]|$)/i.test(video.url)
+      && document.createElement('video').canPlayType('video/mp4');
+    const plugin = video?.url && !nativeMp4
+      ? await import('@/components/media/plugins/videoJs').then(m => m.default).catch(() => null)
+      : undefined;
+    if (isStaleSetup(setupGen) || route.name !== 'VideoDetail' || !deps.videoElement.value)
+      return;
+    if (plugin === null) {
+      deps.callbacks.onError();
+      return;
+    }
     const item = deps.videoItem.value;
     const resource = deps.playingResource.value;
     const episode = deps.playingEpisode.value;
@@ -203,10 +224,10 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
       defaultPlaybackRate: rate,
       isMobileSimulateMode: displayStore.isAndroid ? 'mobile' : 'pc',
       isLive: video?.isLive || false,
-      startTime: episode?.lastWatchPosition || 0,
+      startTime: video?.isLive ? 0 : episode?.lastWatchPosition || 0,
       height: '100%',
       width: '100%',
-      plugins: [VideoJsPlugin],
+      plugins: plugin ? [plugin] : [],
       presets: [preset],
       videoAttributes: { crossOrigin: 'anonymous' },
       keyboard: { checkVisible: true, disable: false },
@@ -248,6 +269,13 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
         });
       }
 
+      let started = false;
+      let ended = false;
+      let duration: number | undefined;
+      const progress = video?.url && !video.isLive
+        ? playbackProgress(position => shelfStore.updateVideoPlayInfo(item, { resource, episode, position, duration, ended }))
+        : undefined;
+      flushProgress = progress?.flush;
       let lastPlaybackTime: number | undefined;
 
       function maybeUnpinControlsOnProgress(currentTime: number | undefined) {
@@ -269,7 +297,9 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
       }
 
       videoPlayer.value.on(Events.PLAY, () => {
-        if (isStaleSetup(setupGen) || route.name !== 'VideoDetail' || activeCastDevice.value) {
+        if (isStaleSetup(setupGen))
+          return;
+        if (route.name !== 'VideoDetail' || activeCastDevice.value) {
           videoPlayer.value?.pause();
           return;
         }
@@ -282,6 +312,7 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
       videoPlayer.value.on(Events.PAUSE, () => {
         if (isStaleSetup(setupGen))
           return;
+        progress?.flush();
         pinControls();
         lastPlaybackTime = undefined;
       });
@@ -292,47 +323,61 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
           isStaleSetup(setupGen)
           || route.name !== 'VideoDetail'
           || activeCastDevice.value
-          || !video?.isLive
         ) {
           return;
         }
-        unpinControls();
+        started = true;
+        ended = false;
+        recordSourceResult(item.sourceId, 'play', 'playing');
+        if (video?.isLive)
+          unpinControls();
       });
 
-      videoPlayer.value.on(Events.PLAYNEXT, () => deps.callbacks.onPlayNext());
+      videoPlayer.value.on(Events.PLAYNEXT, () => {
+        if (!isStaleSetup(setupGen))
+          deps.callbacks.onPlayNext();
+      });
       videoPlayer.value.on(Events.VOLUME_CHANGE, () => {
         const v = videoPlayer.value?.volume;
-        if (v !== undefined)
+        if (!isStaleSetup(setupGen) && v !== undefined)
           videoVolume.value = v;
       });
       videoPlayer.value.on(Events.RATE_CHANGE, () => {
         const r = videoPlayer.value?.playbackRate;
-        if (r !== undefined)
+        if (!isStaleSetup(setupGen) && r !== undefined)
           videoPlaybackRate.value = r;
       });
 
-      const updateTime = _.throttle((position: number) => {
-        episode.lastWatchPosition = position;
-        if (video) {
-          shelfStore.updateVideoPlayInfo(item, { resource, episode, position });
-        }
-      }, 500);
-
-      videoPlayer.value.on(Events.TIME_UPDATE, () => {
-        if (isStaleSetup(setupGen) || route.name !== 'VideoDetail') {
-          videoPlayer.value?.pause();
+      function trackTime() {
+        if (isStaleSetup(setupGen) || !videoPlayer.value || activeCastDevice.value || ended)
           return;
+        const currentTime = videoPlayer.value.currentTime;
+        if (progress && started && Number.isFinite(currentTime) && currentTime >= 0) {
+          const total = videoPlayer.value.duration;
+          if (Number.isFinite(total) && total > 0)
+            duration = total;
+          episode!.lastWatchPosition = currentTime;
+          progress.update(currentTime);
         }
-        const currentTime = videoPlayer.value?.currentTime;
-        updateTime(currentTime);
         maybeUnpinControlsOnProgress(currentTime);
-      });
+      }
 
-      videoPlayer.value.on(Events.ENDED, () => {
+      videoPlayer.value.on(Events.TIME_UPDATE, trackTime);
+      videoPlayer.value.on(Events.SEEKED, () => {
         if (isStaleSetup(setupGen))
           return;
+        trackTime();
+        progress?.flush();
+      });
+      videoPlayer.value.on(Events.ENDED, () => {
+        if (isStaleSetup(setupGen) || activeCastDevice.value || ended)
+          return;
+        ended = true;
         pinControls();
-        updateTime(0);
+        if (progress) {
+          episode.lastWatchPosition = 0;
+          progress.end();
+        }
         deps.callbacks.onEnded();
       });
     }
@@ -341,7 +386,9 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
     videoPlayer.value.on(Events.ERROR, (error) => {
       if (isStaleSetup(setupGen))
         return;
-      console.warn(`[Player] error: ${JSON.stringify(error)}`);
+      if (item && video?.url && !activeCastDevice.value && route.name === 'VideoDetail')
+        recordSourceResult(item.sourceId, 'play', 'error');
+      console.warn('[Player] 播放失败', error?.errorCode);
       pinControls();
       deps.callbacks.onError();
     });
@@ -406,11 +453,13 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
         return;
       }
       await createPlayer(newVideo);
+      if (deps.resolvedSrc.value !== newVideo || route.name !== 'VideoDetail')
+        return;
       if (activeCastDevice.value) {
         videoPlayer.value?.pause();
       }
       deps.callbacks.onSrcApplied?.(newVideo);
-    });
+    }, { flush: 'sync' });
   }
 
   /** 启动 watch：视频名称变化时更新 */

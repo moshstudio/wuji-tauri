@@ -1,19 +1,22 @@
 <script setup lang="ts">
 import type { SongInfo } from '@wuji-tauri/source-extension';
 import type { SongSource } from '@/types';
-import { WPlaylistCard, WSongCard } from '@wuji-tauri/components';
+import { WSongCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
-import ResponsiveGrid2 from '@/components/grid/ResponsiveGrid2.vue';
+import MediaGrid from '@/components/grid/MediaGrid.vue';
+import PosterCard from '@/components/grid/PosterCard.vue';
 import WHeader from '@/components/header/WHeader.vue';
-import HorizonList from '@/components/list/HorizonList.vue';
-import NoEnabledSourceEmpty from '@/components/source/NoEnabledSourceEmpty.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
+import SearchStatus from '@/components/search/SearchStatus.vue';
+import SourceLoading from '@/components/search/SourceLoading.vue';
 import WSongBar from '@/components/songbar/WSongBar.vue';
+import NoEnabledSourceEmpty from '@/components/source/NoEnabledSourceEmpty.vue';
 import { router } from '@/router';
 import { useSongShelfStore, useSongStore, useStore } from '@/store';
+import { sameMedia } from '@/utils/shelfIdentity';
 
 defineProps<{
-  search: (value: string) => void;
+  search: (value: string) => Promise<void>;
   recommend: (force?: boolean) => void;
   playlistToPage: (source: SongSource, pageNo: number) => void;
   songToPage: (source: SongSource, pageNo: number) => void;
@@ -34,9 +37,10 @@ const { songSources } = storeToRefs(store);
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col overflow-hidden">
+  <div class="media-page flex h-full w-full flex-col overflow-hidden">
     <WHeader
       v-model:value="searchValue"
+      title="音乐"
       @search="() => search(searchValue)"
       @show-shelf="
         () => {
@@ -44,82 +48,66 @@ const { songSources } = storeToRefs(store);
         }
       "
     />
+    <SearchStatus />
+    <SourceLoading kind="song" />
     <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <van-tabs
         v-if="songSources.length"
         v-model:active="activeTabIndex"
+        data-source-scroll
         shrink
         animated
         sticky
-        offset-top="50px"
+        offset-top="56px"
         class="h-full min-h-0 flex-1 overflow-y-auto"
       >
         <van-tab
           v-for="source in songSources.filter((s) => s.playlist || s.songList)"
           :key="source.item.id"
           :title="source.item.name"
-          class="p-4"
+          class="song-source"
         >
-          <van-loading v-if="!source.playlist && !source.songList" />
           <van-row
             v-if="source.playlist && source.playlist.totalPage"
             justify="space-between"
           >
-            <van-button
-              :plain="true"
-              size="small"
-              @click="() => openBaseUrl(source)"
-            >
-              歌单
-            </van-button>
+            <button class="media-title flex items-center gap-1" title="打开来源网站" @click="openBaseUrl(source)">
+              歌单 <van-icon name="share-o" size="14" color="var(--van-text-color-2)" />
+            </button>
             <MPagination
               :page-no="source.playlist.page"
               :page-count="source.playlist.totalPage"
               :to-page="(page) => playlistToPage(source, page)"
             />
           </van-row>
-          <HorizonList>
-            <div v-for="p in source.playlist?.list" :key="p.id" class="relative">
-              <WPlaylistCard
-                :playlist="p"
-                :click="
-                  (playlist) => {
-                    router.push({
-                      name: 'SongPlaylistDetail',
-                      params: {
-                        playlistId: playlist.id,
-                        sourceId: playlist.sourceId,
-                      },
-                    });
-                  }
-                "
-              />
-            </div>
-          </HorizonList>
+          <MediaGrid v-remember-scroll kind="playlist" horizontal class="py-3" @touchmove.stop>
+            <PosterCard
+              v-for="p in source.playlist?.list" :key="p.id" kind="playlist" :item="p"
+              @click="router.push({ name: 'SongPlaylistDetail', params: { playlistId: p.id, sourceId: p.sourceId } })"
+            />
+          </MediaGrid>
           <div class="h-4" />
           <van-row
             v-if="source.songList && source.songList.totalPage"
             justify="space-between"
           >
-            <van-button
-              :plain="true"
-              size="small"
-              @click="() => openBaseUrl(source)"
-            >
-              歌曲
-            </van-button>
+            <button class="media-title flex items-center gap-1" title="打开来源网站" @click="openBaseUrl(source)">
+              歌曲 <van-icon name="share-o" size="14" color="var(--van-text-color-2)" />
+            </button>
             <MPagination
               :page-no="source.songList.page"
               :page-count="source.songList.totalPage"
               :to-page="(page) => songToPage(source, page)"
             />
           </van-row>
-          <ResponsiveGrid2>
+          <MediaGrid kind="song" class="py-3">
             <template v-for="p in source.songList?.list" :key="p.id">
               <WSongCard
+                class="media-card"
+                :cover-size="42"
                 :song="p"
                 :is-playing="songStore.isPlaying"
-                :is-playing-song="p.id === songStore.playingSong?.id"
+                :is-playing-song="sameMedia(p, songStore.playingSong)"
                 :play="() => playSong(source, p)"
                 :pause="() => songStore.onPause()"
                 :in-like-shelf="shelfStore.songInLikeShelf(p)"
@@ -128,7 +116,7 @@ const { songSources } = storeToRefs(store);
                 :show-more-options="(song) => showMoreOptions(source, song)"
               />
             </template>
-          </ResponsiveGrid2>
+          </MediaGrid>
         </van-tab>
       </van-tabs>
       <div v-else class="min-h-0 flex-1 overflow-y-auto">

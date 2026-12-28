@@ -537,6 +537,8 @@ this.queryPhotoElements = async (
  * 歌曲播放地址
  */
 interface SongUrlMap {
+  /** 当前播放地址仅提供试听片段 */
+  isTrial?: boolean;
   '128k'?: string;
   '128'?: string;
   '320k'?: string;
@@ -553,6 +555,8 @@ interface SongUrlMap {
  * 歌曲信息接口
  */
 interface SongInfo {
+  /** 仅提供试听片段 */
+  isTrial?: boolean;
   /** 歌曲名称 */
   name?: string;
 

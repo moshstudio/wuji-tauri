@@ -9,6 +9,7 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./enums": "./src/enums.ts",
     "./*": "./src/*"
   },
   "main": "./src/index.ts",

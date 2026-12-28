@@ -1,11 +1,14 @@
+use super::http::{transfer_plan, validate_length, Transfer};
 use super::utils::{map_to_header_map, normalize_url, set_collection_item_mtime};
 use crate::download_manager::error::{Error, Result};
 use crate::download_manager::task::{Category, TaskStatus};
 use crate::download_manager::DownloadManager;
-use tauri::{AppHandle, Emitter, Runtime};
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::fs;
+use tokio::io::AsyncWriteExt;
 
-fn get_temp_dir(save_path: &std::path::Path) -> Result<std::path::PathBuf> {
+pub(crate) fn get_temp_dir(save_path: &std::path::Path) -> Result<std::path::PathBuf> {
     // 这里的 save_path 对于合集任务通常是一个目录 (Comic/Music) 或者一个文件 (Book)
     // 我们统一在它的父目录下 (如果是文件) 或其内部 (如果是目录) 创建 .tmp_ 文件夹
     let (parent, folder_name) = if save_path.is_file() || save_path.to_string_lossy().contains('.')
@@ -30,6 +33,7 @@ fn get_collection_item_filename(title: &str, category: &Category, index: u32) ->
     if title.is_empty() {
         return match category {
             Category::Music => format!("{:03}.mp3", index + 1),
+            Category::Video => format!("{:03}.mp4", index + 1),
             _ => format!("{:05}.jpg", index + 1),
         };
     }
@@ -68,50 +72,72 @@ fn get_collection_item_filename(title: &str, category: &Category, index: u32) ->
     }
 }
 
-async fn write_collection_chunk_to_disk(
-    save_path: &std::path::Path,
-    category: &Category,
-    index: u32,
-    title: &str,
-    data: &[u8],
+fn item_path(root: &Path, category: &Category, index: u32, title: &str) -> Result<PathBuf> {
+    let base = match category {
+        Category::Book => return Ok(get_temp_dir(root)?.join(format!("{index:06}.chunk"))),
+        Category::Comic if index >= 1_000_000 => get_temp_dir(root)?,
+        _ => root.to_path_buf(),
+    };
+    let filename = get_collection_item_filename(title, category, index);
+    if Path::new(&filename)
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(Error::PathError(filename));
+    }
+    Ok(base.join(filename))
+}
+
+async fn open_part(path: &Path) -> Result<(PathBuf, fs::File)> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).await?;
+    }
+    let part = path.with_file_name(format!(".{}.part", uuid::Uuid::new_v4()));
+    let file = fs::File::create_new(&part).await?;
+    Ok((part, file))
+}
+
+async fn commit_part(
+    mut file: fs::File,
+    part: &Path,
+    path: &Path,
+    expected: Option<u64>,
 ) -> Result<()> {
-    match category {
-        Category::Image | Category::Comic | Category::Music => {
-            let base_path = if *category == Category::Comic && index >= 1_000_000 {
-                get_temp_dir(save_path)?
-            } else {
-                save_path.to_path_buf()
-            };
+    file.flush().await?;
+    validate_length(file.metadata().await?.len(), expected)?;
+    drop(file);
+    fs::rename(part, path).await?;
+    Ok(())
+}
 
-            if !base_path.exists() {
-                fs::create_dir_all(&base_path).await?;
-            }
-
-            let file_name = get_collection_item_filename(title, category, index);
-            let final_path = base_path.join(&file_name);
-            if let Some(parent) = final_path.parent() {
-                if !parent.exists() {
-                    fs::create_dir_all(parent).await?;
-                }
-            }
-            fs::write(final_path.clone(), data).await?;
-            set_collection_item_mtime(&final_path, index);
-            log::info!(
-                "[Backend] Saved collection item {} to {:?}",
-                file_name,
-                base_path
-            );
-        }
-        _ => {
-            // 所有非直接落盘的类型（如 Book, Video, 以及其他）统一使用 temp mode
-            let temp_dir = get_temp_dir(save_path)?;
-            if !temp_dir.exists() {
-                fs::create_dir_all(&temp_dir).await?;
-            }
-            let chunk_file = temp_dir.join(format!("{:06}.chunk", index));
-            fs::write(chunk_file, data).await?;
-            log::info!("[Backend] Saved temp chunk {}", index);
-        }
+async fn record_chunk<R: Runtime>(
+    app: &AppHandle<R>,
+    manager: &DownloadManager,
+    id: &str,
+    index: u32,
+    added: u64,
+) -> Result<()> {
+    let mut inner = manager.lock().await;
+    let now = std::time::Instant::now();
+    let emit = inner
+        .last_update_times
+        .get(id)
+        .is_none_or(|t| t.elapsed().as_millis() >= 500);
+    let task = inner.get_task_mut(id).ok_or(Error::TaskStopped)?;
+    if task.status != TaskStatus::Downloading {
+        return Err(Error::TaskStopped);
+    }
+    task.chunk_progress.remove(&index);
+    if index >= 1_000_000 || task.completed_chunks.insert(index) {
+        task.downloaded_size += added;
+    }
+    // 高频的漫画图片与章节合并上报，暂停和收尾仍会立即保存。
+    if emit || (index < 1_000_000 && task.category != Category::Book) {
+        let snapshot = task.clone();
+        inner.last_update_times.insert(id.to_owned(), now);
+        inner.save_tasks();
+        drop(inner);
+        app.emit("download-progress", snapshot)?;
     }
     Ok(())
 }
@@ -122,75 +148,45 @@ pub async fn append_collection_chunk<R: Runtime>(
     task_id: String,
     index: u32,
     title: String,
-    data: Vec<u8>,
+    data: Option<Vec<u8>>,
+    cache_file: Option<String>,
 ) -> Result<()> {
-    let now = std::time::Instant::now();
-
-    // 1. 获取任务信息以确定存储路径和类别
-    let (save_path, category, should_update, newly_added) = {
-        let mut inner = manager.lock().await;
-        let should_update = inner
-            .last_update_times
-            .get(&task_id)
-            .map(|last| now.duration_since(*last).as_millis() > 500)
-            .unwrap_or(true);
-
-        let task = inner.get_task_mut(&task_id).ok_or_else(|| {
-            log::warn!("[Backend] Task {} not found", task_id);
-            Error::TaskNotFound(task_id.clone())
-        })?;
-
-        // 状态守卫：如果任务已暂停或出错，拒绝追加新数据分片（JS 循环可能此时还没停下来）
-        if !matches!(task.status, TaskStatus::Downloading | TaskStatus::Pending) {
+    let (path, category) = {
+        let inner = manager.lock().await;
+        let task = inner.tasks.get(&task_id).ok_or(Error::TaskStopped)?;
+        if task.status != TaskStatus::Downloading {
             return Err(Error::TaskStopped);
         }
-
-        // 约定：index >= 1,000,000 的块不计入 completed_chunks（用于漫画图片等静默下载）
-        let is_silent = index >= 1_000_000;
-        let is_new = if is_silent {
-            !task.completed_chunks.contains(&index)
-        } else {
-            task.completed_chunks.insert(index)
-        };
-
-        let mut newly_added = false;
-        if is_new {
-            task.downloaded_size += data.len() as u64;
-            newly_added = true;
-        }
-
-        if task.status == TaskStatus::Pending {
-            task.status = TaskStatus::Downloading;
-        }
-
         (
-            task.save_path.clone(),
+            item_path(&task.save_path, &task.category, index, &title)?,
             task.category.clone(),
-            should_update,
-            newly_added,
         )
     };
-
-    // 如果是重复块，对于 Book 类型直接返回，防止内容重复追加
-    if category == Category::Book && !newly_added {
-        return Ok(());
-    }
-
-    // 2. 实时保存
-    write_collection_chunk_to_disk(&save_path, &category, index, &title, &data).await?;
-
-    // 3. 更新 UI 和保存元数据
-    if should_update {
-        let mut inner = manager.lock().await;
-        if let Some(task) = inner.get_task_mut(&task_id) {
-            let task_clone = task.clone();
-            inner.save_tasks();
-            inner.last_update_times.insert(task_id, now);
-            app.emit("download-progress", task_clone)?;
+    if let Some(name) = cache_file {
+        if category != Category::Music || data.is_some() {
+            return Err(Error::Other("歌曲缓存参数无效".into()));
         }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        let source = app.path().app_cache_dir()?.join("song_cache");
+        let bytes = super::http::copy_cached_song(&source, &name, &path).await?;
+        set_collection_item_mtime(&path, index);
+        return record_chunk(&app, &manager, &task_id, index, bytes).await;
     }
-
-    Ok(())
+    let data = data.ok_or_else(|| Error::Other("缺少分片数据".into()))?;
+    let (part, mut file) = open_part(&path).await?;
+    let result = async {
+        file.write_all(&data).await?;
+        commit_part(file, &part, &path, Some(data.len() as u64)).await
+    }
+    .await;
+    if let Err(err) = result {
+        let _ = fs::remove_file(&part).await;
+        return Err(err);
+    }
+    set_collection_item_mtime(&path, index);
+    record_chunk(&app, &manager, &task_id, index, data.len() as u64).await
 }
 
 pub async fn download_remote_chunk<R: Runtime>(
@@ -202,230 +198,136 @@ pub async fn download_remote_chunk<R: Runtime>(
     url: String,
     headers: std::collections::HashMap<String, String>,
 ) -> Result<()> {
-    // 1. 预检查：如果文件已存在且属于实时落盘类别，直接跳过下载
-    let (save_path, category, client) = {
+    let (path, client) = {
         let inner = manager.lock().await;
-        let task = inner
-            .tasks
-            .get(&task_id)
-            .ok_or_else(|| Error::TaskNotFound(task_id.clone()))?;
+        let task = inner.tasks.get(&task_id).ok_or(Error::TaskStopped)?;
+        if task.status != TaskStatus::Downloading {
+            return Err(Error::TaskStopped);
+        }
         (
-            task.save_path.clone(),
-            task.category.clone(),
+            item_path(&task.save_path, &task.category, index, &title)?,
             inner.shared_client.clone(),
         )
     };
-
-    if category == Category::Comic && index >= 1_000_000 {
-        // ... (keep comic logic)
-        let parts: Vec<&str> = title.split('/').collect();
-        if parts.len() >= 2 {
-            let chapter_name = parts[0];
-            let cbz_path = save_path.join(format!("{}.cbz", chapter_name));
-            if cbz_path.exists() {
-                log::info!(
-                    "[Backend] CBZ already exists for chapter {}, skipping.",
-                    chapter_name
-                );
-                return Ok(());
-            }
-        }
-        let temp_dir = get_temp_dir(&save_path)?;
-        let file_name = get_collection_item_filename(&title, &category, index);
-        let temp_path = temp_dir.join(file_name);
-        if temp_path.exists() {
-            log::info!(
-                "[Backend] Temp file already exists for {} item {}, skipping.",
-                task_id,
-                index
-            );
-            return Ok(());
-        }
-    } else if matches!(
-        category,
-        Category::Image | Category::Music | Category::Video
-    ) {
-        let file_name = get_collection_item_filename(&title, &category, index);
-        let final_path = save_path.join(file_name);
-        if final_path.exists() {
-            log::info!(
-                "[Backend] File already exists for {} item {}, skipping.",
-                task_id,
-                index
-            );
-            let mut inner = manager.lock().await;
-            if let Some(task) = inner.get_task_mut(&task_id) {
-                task.completed_chunks.insert(index);
-                let task_clone = task.clone();
-                inner.save_tasks();
-                let _ = app.emit("download-progress", task_clone);
-            }
-            return Ok(());
+    // 只复用已原子提交的文件，不把 .part 当成完整分片。
+    if let Ok(meta) = fs::metadata(&path).await {
+        if meta.is_file() && meta.len() > 0 {
+            return record_chunk(&app, &manager, &task_id, index, 0).await;
         }
     }
-
-    let mut retry_count = 0;
-    let max_retries = 3;
-    let mut last_error = None;
-
-    while retry_count <= max_retries {
-        if retry_count > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(1000 * retry_count as u64)).await;
+    for attempt in 0..=3 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;
         }
-
-        log::info!(
-            "[Backend] Downloading chunk {} for {} (attempt {})",
-            index,
-            task_id,
-            retry_count + 1
-        );
-
-        match download_remote_chunk_streaming(
-            &app, &manager, &task_id, index, &client, &url, &headers,
-        )
-        .await
-        {
-            Ok(data) => {
-                // appende_collection_chunk 依然需要更新逻辑，但由于我们已经在 streaming 阶段更新了下载大小，
-                // 这里的 data 我们只用于落盘，不再重复计算 downloaded_size。
-                return save_collection_chunk_data(app, manager, task_id, index, title, data).await;
-            }
-            Err(e) => {
-                // 如果是人为暂停引发的停止，直接返回不再重试
-                if matches!(e, Error::TaskStopped) {
-                    return Err(e);
-                }
-                log::warn!("[Backend] Download failed: {}", e);
-                last_error = Some(e);
-                retry_count += 1;
-            }
+        if !super::utils::is_task_downloading(&manager, &task_id).await {
+            return Err(Error::TaskStopped);
         }
-    }
-
-    Err(last_error
-        .unwrap_or_else(|| Error::Other("Unknown error during remote chunk retry".to_string())))
-}
-
-async fn download_remote_chunk_streaming<R: Runtime>(
-    app: &AppHandle<R>,
-    manager: &DownloadManager,
-    task_id: &str,
-    index: u32,
-    client: &reqwest::Client,
-    url: &str,
-    headers: &std::collections::HashMap<String, String>,
-) -> Result<Vec<u8>> {
-    let mut response = client
-        .get(normalize_url(url))
-        .headers(map_to_header_map(headers, Some(url)))
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        return Err(Error::Other(format!("HTTP Error: {}", response.status())));
-    }
-
-    let total_sub_size = response.content_length();
-    let mut bytes_received_in_this_attempt = 0;
-
-    let res = async {
-        let mut inner_data = Vec::new();
-        while let Some(chunk_res) = response.chunk().await.map_err(Error::Network)? {
-            let chunk = chunk_res;
-            inner_data.extend_from_slice(&chunk);
-
-            let mut inner = manager.lock().await;
-            let now = std::time::Instant::now();
-            let should_emit = inner
-                .last_update_times
-                .get(task_id)
-                .map(|t| now.duration_since(*t).as_millis() > 500)
-                .unwrap_or(true);
-
-            if let Some(task) = inner.get_task_mut(task_id) {
-                // 如果任务状态不再是下载中（例如已暂停或出错），终止下载
-                if !matches!(task.status, TaskStatus::Downloading) {
+        let (part, mut file) = open_part(&path).await?;
+        let mut received = 0;
+        let result: Result<()> = async {
+            let mut response = client
+                .get(normalize_url(&url))
+                .headers(map_to_header_map(&headers, Some(&url)))
+                .send()
+                .await?;
+            let Transfer::Write { total, .. } = transfer_plan(
+                response.status(),
+                response
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|h| h.to_str().ok()),
+                response.content_length(),
+                0,
+                0,
+            )?
+            else {
+                return Err(Error::Other("无效的下载响应".into()));
+            };
+            while let Some(chunk) = response.chunk().await? {
+                file.write_all(&chunk).await?;
+                let mut inner = manager.lock().await;
+                let now = std::time::Instant::now();
+                let emit = inner
+                    .last_update_times
+                    .get(&task_id)
+                    .is_none_or(|t| t.elapsed().as_millis() >= 500);
+                let task = inner.get_task_mut(&task_id).ok_or(Error::TaskStopped)?;
+                if task.status != TaskStatus::Downloading {
                     return Err(Error::TaskStopped);
                 }
-
-                let amt = chunk.len() as u64;
-                task.downloaded_size += amt;
-                bytes_received_in_this_attempt += amt;
-
-                // 更新该分片的进度
-                if let Some(total) = total_sub_size {
-                    if total > 0 {
-                        let progress = inner_data.len() as f64 / total as f64;
-                        task.chunk_progress.insert(index, progress);
-                    }
-                } else {
-                    task.chunk_progress.insert(index, 0.1);
+                received += chunk.len() as u64;
+                task.downloaded_size += chunk.len() as u64;
+                if let Some(size) = total.filter(|n| *n > 0) {
+                    task.chunk_progress
+                        .insert(index, received as f64 / size as f64);
                 }
-
-                if should_emit {
-                    let task_clone = task.clone();
-                    inner.last_update_times.insert(task_id.to_string(), now);
-                    let _ = app.emit("download-progress", task_clone);
+                if emit {
+                    let snapshot = task.clone();
+                    inner.last_update_times.insert(task_id.clone(), now);
+                    drop(inner);
+                    let _ = app.emit("download-progress", snapshot);
                 }
             }
+            if !super::utils::is_task_downloading(&manager, &task_id).await {
+                return Err(Error::TaskStopped);
+            }
+            commit_part(file, &part, &path, total).await
         }
-        Ok::<Vec<u8>, Error>(inner_data)
-    }
-    .await;
-
-    if let Err(_e) = &res {
-        // 失败回滚：从已下载大小中减去本次下载尝试中增加的部分
-        let mut inner = manager.lock().await;
-        if let Some(task) = inner.get_task_mut(task_id) {
-            task.downloaded_size = task
-                .downloaded_size
-                .saturating_sub(bytes_received_in_this_attempt);
-            // 进度清空
-            task.chunk_progress.remove(&index);
+        .await;
+        match result {
+            Ok(()) => {
+                set_collection_item_mtime(&path, index);
+                return record_chunk(&app, &manager, &task_id, index, 0).await;
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&part).await;
+                let mut inner = manager.lock().await;
+                if let Some(task) = inner.get_task_mut(&task_id) {
+                    task.downloaded_size = task.downloaded_size.saturating_sub(received);
+                    task.chunk_progress.remove(&index);
+                    if task.status != TaskStatus::Downloading {
+                        inner.save_tasks();
+                    }
+                }
+                if attempt == 3 || matches!(err, Error::TaskStopped | Error::Io(_)) {
+                    return Err(err);
+                }
+                log::warn!("分片 {index} 下载失败: {err}");
+            }
         }
-        return Err(res.unwrap_err());
     }
-
-    Ok(res.unwrap())
+    unreachable!()
 }
 
-pub async fn save_collection_chunk_data<R: Runtime>(
-    app: AppHandle<R>,
-    manager: DownloadManager,
-    task_id: String,
-    index: u32,
-    title: String,
-    data: Vec<u8>,
-) -> Result<()> {
-    // 这个函数类似于 append_collection_chunk，但其假设 downloaded_size 已经在流式下载阶段更新过了
-    let (save_path, category) = {
-        let mut inner = manager.lock().await;
-        let task = inner
-            .get_task_mut(&task_id)
-            .ok_or_else(|| Error::TaskNotFound(task_id.clone()))?;
-
-        let is_silent = index >= 1_000_000;
-        if !is_silent {
-            task.completed_chunks.insert(index);
-        }
-
-        if task.status == TaskStatus::Pending {
-            task.status = TaskStatus::Downloading;
-        }
-
-        (task.save_path.clone(), task.category.clone())
-    };
-
-    write_collection_chunk_to_disk(&save_path, &category, index, &title, &data).await?;
-
-    // 最终 Emit 一次
-    let mut inner = manager.lock().await;
-    if let Some(task) = inner.get_task_mut(&task_id) {
-        let task_clone = task.clone();
-        inner.save_tasks();
-        app.emit("download-progress", task_clone)?;
+fn validate_collection(total: u32, completed: &std::collections::HashSet<u32>) -> Result<()> {
+    if total == 0 {
+        return Err(Error::Other("没有可下载的内容".into()));
+    }
+    let missing = (0..total).filter(|i| !completed.contains(i)).count();
+    if missing > 0 {
+        return Err(Error::Other(format!(
+            "{missing}/{total} 项未完成，可继续下载"
+        )));
     }
     Ok(())
+}
+
+async fn merge_book(root: &Path, temp: &Path, total: u32) -> Result<()> {
+    let (part, mut out) = open_part(root).await?;
+    let result = async {
+        for i in 0..total {
+            let bytes = fs::read(temp.join(format!("{i:06}.chunk"))).await?;
+            validate_length(bytes.len() as u64, None)?;
+            out.write_all(&bytes).await?;
+            out.write_all(b"\n\n").await?;
+        }
+        commit_part(out, &part, root, None).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = fs::remove_file(part).await;
+    }
+    result
 }
 
 pub async fn finalize_collection_download<R: Runtime>(
@@ -435,49 +337,29 @@ pub async fn finalize_collection_download<R: Runtime>(
 ) -> Result<()> {
     log::info!("[Backend] finalize_collection_download: {}", task_id);
 
-    let (save_path, category) = {
+    let (save_path, category, total) = {
         let inner = manager.lock().await;
-        let task = inner
-            .tasks
-            .get(&task_id)
-            .ok_or_else(|| Error::TaskNotFound(task_id.clone()))?;
-        (task.save_path.clone(), task.category.clone())
+        let task = inner.tasks.get(&task_id).ok_or(Error::TaskStopped)?;
+        if task.status != TaskStatus::Downloading {
+            return Err(Error::TaskStopped);
+        }
+        validate_collection(task.total_chunks, &task.completed_chunks)?;
+        (
+            task.save_path.clone(),
+            task.category.clone(),
+            task.total_chunks,
+        )
     };
-
     let temp_dir = get_temp_dir(&save_path)?;
-    // Book 类型需要合并分片
-    if category == Category::Book && temp_dir.exists() {
-        log::info!("[Backend] Merging Book chapters for: {}", task_id);
-        if let Some(parent) = save_path.parent() {
-            let _ = fs::create_dir_all(parent).await;
-        }
-
-        {
-            use tokio::io::AsyncWriteExt;
-            let mut out_file = fs::File::create(&save_path).await?;
-            let mut entries = vec![];
-            let mut dir = fs::read_dir(&temp_dir).await?;
-            while let Some(entry) = dir.next_entry().await? {
-                let path = entry.path();
-                if path.extension().map_or(false, |e| e == "chunk") {
-                    entries.push(path);
-                }
-            }
-            // 按文件名排序 (000000.chunk, 000001.chunk ...)
-            entries.sort();
-            for path in entries {
-                let content = fs::read(path).await?;
-                out_file.write_all(&content).await?;
-                out_file.write_all(b"\n\n").await?;
-            }
-        }
+    if category == Category::Book {
+        merge_book(&save_path, &temp_dir, total).await?;
     }
-
     let mut inner = manager.lock().await;
-    let task = inner
-        .get_task_mut(&task_id)
-        .ok_or_else(|| Error::TaskNotFound(task_id.clone()))?;
-
+    let task = inner.get_task_mut(&task_id).ok_or(Error::TaskStopped)?;
+    if task.status != TaskStatus::Downloading {
+        return Err(Error::TaskStopped);
+    }
+    validate_collection(task.total_chunks, &task.completed_chunks)?;
     task.status = TaskStatus::Completed;
     task.chunk_progress.clear();
     if task.total_size == 0 {
@@ -489,7 +371,7 @@ pub async fn finalize_collection_download<R: Runtime>(
     drop(inner);
 
     // 清理临时目录
-    if temp_dir.exists() {
+    if matches!(category, Category::Book | Category::Comic) && temp_dir.exists() {
         let mut retry = 0;
         while retry < 3 {
             if let Ok(_) = fs::remove_dir_all(&temp_dir).await {
@@ -530,6 +412,7 @@ pub async fn package_to_cbz<R: Runtime>(
     manager: DownloadManager,
     task_id: String,
     subdir_name: String,
+    expected_pages: Option<usize>,
 ) -> Result<()> {
     let (save_path, category) = {
         let inner = manager.lock().await;
@@ -544,6 +427,9 @@ pub async fn package_to_cbz<R: Runtime>(
         return Err(Error::Other("只有漫画任务支持打包为 CBZ".into()));
     }
 
+    if Path::new(&subdir_name).file_name().and_then(|s| s.to_str()) != Some(subdir_name.as_str()) {
+        return Err(Error::PathError(subdir_name));
+    }
     let temp_dir = get_temp_dir(&save_path)?;
     let src_dir = temp_dir.join(&subdir_name);
     let target_file = save_path.join(format!("{}.cbz", subdir_name));
@@ -572,37 +458,39 @@ pub async fn package_to_cbz<R: Runtime>(
 
     // 转换为阻塞任务进行压缩处理（因为 zip 库通常是同步的）
     tokio::task::spawn_blocking(move || -> Result<()> {
-        use std::io::{Read, Write};
         use zip::write::SimpleFileOptions;
 
-        let file = std::fs::File::create(&target_file)?;
+        let part = target_file.with_extension("cbz.part");
+        let file = std::fs::File::create(&part)?;
         let mut zip = zip::ZipWriter::new(file);
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored); // 漫画通常不压缩以提高加载速度
 
-        let mut paths = std::fs::read_dir(&src_dir)?
-            .filter_map(|res| res.ok())
-            .collect::<Vec<_>>();
+        let mut paths = std::fs::read_dir(&src_dir)?.collect::<std::io::Result<Vec<_>>>()?;
 
         // 排序确保顺序正确
         paths.sort_by_key(|p| p.file_name());
 
-        let mut buffer = Vec::new();
+        let mut count = 0;
 
         for entry in paths {
             let path = entry.path();
-            if path.is_file() {
+            if path.is_file() && path.extension().is_none_or(|ext| ext != "part") {
                 let name = path.file_name().unwrap().to_string_lossy();
                 log::info!("[Backend] Zipping file: {}", name);
                 zip.start_file(name, options)?;
                 let mut f = std::fs::File::open(path)?;
-                f.read_to_end(&mut buffer)?;
-                zip.write_all(&buffer)?;
-                buffer.clear();
+                let written = std::io::copy(&mut f, &mut zip)?;
+                validate_length(written, None)?;
+                count += 1;
             }
         }
 
-        zip.finish()?;
+        if count == 0 || expected_pages.is_some_and(|expected| expected != count) {
+            return Err(Error::Other("漫画章节图片数量与预期不符".into()));
+        }
+        drop(zip.finish()?);
+        std::fs::rename(&part, &target_file)?;
         log::info!("[Backend] CBZ created successfully: {:?}", target_file);
 
         // 打包成功后删除原始文件夹
@@ -616,4 +504,56 @@ pub async fn package_to_cbz<R: Runtime>(
         log::error!("[Backend] Zip Task Error: {}", e);
         Error::Other(e.to_string())
     })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collection_requires_every_expected_index() {
+        assert!(validate_collection(2, &[0, 2].into()).is_err());
+        assert!(validate_collection(0, &Default::default()).is_err());
+        assert!(validate_collection(2, &[0, 1].into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn book_merge_preserves_existing_file_until_every_chapter_is_ready() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let book = root.join("book.txt");
+        let temp = get_temp_dir(&book).unwrap();
+        fs::create_dir_all(&temp).await.unwrap();
+        fs::write(&book, b"old").await.unwrap();
+        fs::write(temp.join("000001.chunk"), b"two").await.unwrap();
+        assert!(merge_book(&book, &temp, 2).await.is_err());
+        assert_eq!(fs::read(&book).await.unwrap(), b"old");
+        fs::write(temp.join("000000.chunk"), b"one").await.unwrap();
+        merge_book(&book, &temp, 2).await.unwrap();
+        assert_eq!(
+            fs::read(&book).await.unwrap(),
+            b"one
+
+two
+
+"
+        );
+        fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn video_is_published_only_after_successful_write() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = item_path(&root, &Category::Video, 0, "episode").unwrap();
+        assert_eq!(path, root.join("episode.mp4"));
+        let (part, mut file) = open_part(&path).await.unwrap();
+        file.write_all(b"short").await.unwrap();
+        assert!(commit_part(file, &part, &path, Some(10)).await.is_err());
+        assert!(!path.exists());
+        let (part, mut file) = open_part(&path).await.unwrap();
+        file.write_all(b"video").await.unwrap();
+        commit_part(file, &part, &path, Some(5)).await.unwrap();
+        assert_eq!(fs::read(path).await.unwrap(), b"video");
+        assert!(!part.exists());
+        fs::remove_dir_all(root).await.unwrap();
+    }
 }

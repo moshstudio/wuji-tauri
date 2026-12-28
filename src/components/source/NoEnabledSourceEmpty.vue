@@ -2,6 +2,7 @@
 import { getSourceTypeTheme } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { computed } from 'vue';
+import ContentState from '@/components/ContentState.vue';
 import { router } from '@/router';
 import { useSubscribeSourceStore } from '@/store';
 
@@ -14,7 +15,7 @@ const { isLoaded } = storeToRefs(subscribeStore);
 
 const theme = computed(() => getSourceTypeTheme(props.type));
 const description = computed(
-  () => `尚未启用任何${theme.value.label}源`,
+  () => `还没有启用${theme.value.label}源`,
 );
 
 function goManage() {
@@ -22,22 +23,15 @@ function goManage() {
 }
 
 function goMarket() {
-  router.push({ name: 'SourceMarket' });
+  router.push({ name: 'SourceMarket', query: { type: props.type } });
 }
 </script>
 
 <template>
-  <van-loading v-if="!isLoaded" class="flex justify-center py-16" size="24px" />
-  <div v-else class="px-4 py-12">
-    <van-empty :description="description">
-      <div class="mt-4 flex flex-wrap justify-center gap-2">
-        <van-button type="primary" size="small" round @click="goManage">
-          管理订阅源
-        </van-button>
-        <van-button plain size="small" round @click="goMarket">
-          浏览源市场
-        </van-button>
-      </div>
-    </van-empty>
-  </div>
+  <ContentState v-if="!isLoaded" title="正在加载订阅源" loading />
+  <ContentState v-else :title="description" :icon="theme.icon" action="管理订阅源" @action="goManage">
+    <van-button type="primary" size="small" @click="goMarket">
+      浏览订阅源市场
+    </van-button>
+  </ContentState>
 </template>

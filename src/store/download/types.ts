@@ -25,5 +25,6 @@ export interface DownloadTask {
   createdAt: number;
   headers?: Record<string, string>;
   speed?: string;
+  bytesPerSecond?: number;
   extra?: Record<string, string>;
 }

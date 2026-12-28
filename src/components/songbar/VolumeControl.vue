@@ -1,74 +1,67 @@
 <script setup lang="ts">
-import { Icon } from '@iconify/vue';
 import { ref } from 'vue';
 
 const audioVolume = defineModel<number>({ default: 1 });
-const showSlider = ref(false); // 控制条显示状态
+const previous = ref(1);
+const showSlider = ref(false);
+function onFocusOut(event: FocusEvent) {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null))
+    showSlider.value = false;
+}
+
+function toggleMute() {
+  if (audioVolume.value) {
+    previous.value = audioVolume.value;
+    audioVolume.value = 0;
+  }
+  else {
+    audioVolume.value = previous.value;
+  }
+}
 </script>
 
 <template>
-  <div class="volume-control">
-    <!-- 音量按钮 -->
-    <Icon
-      :icon="
-        audioVolume === 0
-          ? 'ion:volume-mute-outline'
-          : audioVolume <= 0.5
-            ? 'ion:volume-low-outline'
-            : audioVolume < 1
-              ? 'ion:volume-medium-outline'
-              : 'ion:volume-high-outline'
-      "
-      width="22px"
-      height="22px"
-      class="van-haptics-feedback cursor-pointer text-gray-400 hover:text-[--van-text-color]"
-      @mouseenter="showSlider = true"
-      @mouseleave="showSlider = false"
-      @click="() => (audioVolume = 0)"
-    />
-
-    <!-- 音量控制条 -->
-    <div
-      v-show="showSlider"
-      class="slider-container w-[40px] pb-[16px] pt-[22px] text-center"
-      @mouseenter="showSlider = true"
-      @mouseleave="showSlider = false"
-    >
-      <van-slider
-        v-model="audioVolume"
-        vertical
-        reverse
-        :min="0"
-        :max="1"
-        :step="0.01"
-        bar-height="8px"
-        button-size="16px"
-        class="volume-slider"
-      />
-      <div class="text-[10px] text-[--van-text-color]">
-        {{ Math.floor(audioVolume * 100) }}%
-      </div>
+  <div
+    class="volume-control" @mouseenter="showSlider = true" @mouseleave="showSlider = false"
+    @focusin="showSlider = true" @focusout="onFocusOut"
+    @keydown.esc="showSlider = false"
+  >
+    <button :aria-label="audioVolume ? '静音' : '取消静音'" :aria-expanded="showSlider" @click="toggleMute">
+      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 9h4l5-4v14l-5-4H3Z" />
+        <path v-if="!audioVolume" d="m16 10 5 5m0-5-5 5" />
+        <path v-else d="M16 9a5 5 0 0 1 0 6" />
+        <path v-if="audioVolume > 0.5" d="M19 6a9 9 0 0 1 0 12" />
+      </svg>
+    </button>
+    <div v-show="showSlider" class="slider-container">
+      <input v-model.number="audioVolume" type="range" min="0" max="1" step="0.01" aria-label="音量">
+      <span class="text-xs tabular-nums">{{ Math.round(audioVolume * 100) }}%</span>
     </div>
   </div>
 </template>
 
 <style scoped>
-.volume-control {
-  position: relative;
-  display: inline-block;
-}
-
+.volume-control { position: relative; }
+.volume-control button { display: grid; place-items: center; width: 36px; height: 40px; }
 .slider-container {
   position: absolute;
   bottom: 100%;
   left: 50%;
   transform: translateX(-50%);
-  background-color: var(--van-background);
-  border-radius: 4px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  width: 52px;
+  padding: 12px 4px;
+  background: var(--van-background-2);
+  border-radius: var(--media-radius);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 14%);
 }
-
-.volume-slider {
-  height: 100px;
+input {
+  height: 104px;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  accent-color: var(--van-primary-color);
 }
 </style>

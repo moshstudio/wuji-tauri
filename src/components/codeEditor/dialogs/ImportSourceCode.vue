@@ -126,7 +126,7 @@ async function beforeClose(action: string): Promise<boolean> {
   }
 
   :deep(.van-field__body) {
-    border: 1px solid var(--van-gray-4);
+    border: 1px solid var(--media-outline);
     border-radius: 4px;
     padding: 8px;
   }

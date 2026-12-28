@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { UserInfo } from '@/store';
+import type { UserInfo } from '@/types/user';
 import { router } from '@/router';
 
 withDefaults(
@@ -22,7 +22,7 @@ withDefaults(
 <template>
   <div class="items-center justify-center">
     <div
-      class="van-haptics-feedback flex cursor-pointer items-center justify-center gap-1 text-xs text-[var(--van-text-color-2)]"
+      class="van-haptics-feedback flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-lg text-sm text-[var(--van-text-color-2)]"
       @click="
         () => {
           if (userInfo) {

@@ -52,7 +52,25 @@ function buffersToSearchableText(buf) {
   return parts.join('\n');
 }
 
-function pickJwtNearAccessToken(text) {
+function jwtExp(token) {
+  try {
+    const payload = JSON.parse(
+      Buffer.from(token.split('.')[1], 'base64url').toString('utf8'),
+    );
+    return typeof payload.exp === 'number' ? payload.exp : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isJwtExpired(token, skewSec = 30) {
+  const exp = jwtExp(token);
+  if (!exp) return false;
+  return exp <= Math.floor(Date.now() / 1000) + skewSec;
+}
+
+function collectJwtsNearAccessToken(text) {
+  const found = [];
   const lower = text.toLowerCase();
   const key = 'accesstoken';
   let idx = 0;
@@ -63,17 +81,22 @@ function pickJwtNearAccessToken(text) {
     const windowEnd = Math.min(text.length, at + 4096);
     const slice = text.slice(windowStart, windowEnd);
     const matches = slice.match(JWT_RE);
-    if (matches?.length) {
-      return matches[0];
-    }
+    if (matches?.length) found.push(...matches);
     idx = at + key.length;
   }
-  return null;
+  return found;
 }
 
-function pickAnyJwt(text) {
-  const matches = text.match(JWT_RE);
-  return matches?.[0] ?? null;
+function collectAnyJwts(text) {
+  return text.match(JWT_RE) ?? [];
+}
+
+function pickBestJwt(tokens) {
+  const unique = [...new Set(tokens.filter(Boolean))];
+  if (!unique.length) return null;
+  unique.sort((a, b) => jwtExp(b) - jwtExp(a));
+  const fresh = unique.find((token) => !isJwtExpired(token));
+  return fresh ?? unique[0];
 }
 
 async function scanLevelDb() {
@@ -90,7 +113,8 @@ async function scanLevelDb() {
   }
 
   const files = entries.filter((f) => /\.(ldb|log)$/i.test(f));
-  let fallback = null;
+  const nearTokens = [];
+  const anyTokens = [];
 
   for (const name of files) {
     const filePath = path.join(dir, name);
@@ -101,15 +125,11 @@ async function scanLevelDb() {
       continue;
     }
     const text = buffersToSearchableText(buf);
-    const near = pickJwtNearAccessToken(text);
-    if (near) return near;
-    if (!fallback) {
-      const any = pickAnyJwt(text);
-      if (any) fallback = any;
-    }
+    nearTokens.push(...collectJwtsNearAccessToken(text));
+    anyTokens.push(...collectAnyJwts(text));
   }
 
-  return fallback;
+  return pickBestJwt(nearTokens) ?? pickBestJwt(anyTokens);
 }
 
 async function readTokenCache() {
@@ -139,7 +159,7 @@ export async function extractAccessToken() {
   if (fromEnv) return fromEnv;
 
   const cached = await readTokenCache();
-  if (cached) return cached;
+  if (cached && !isJwtExpired(cached)) return cached;
 
   const fromDb = await scanLevelDb();
   if (fromDb) return fromDb;

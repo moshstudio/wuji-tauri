@@ -1,3 +1,4 @@
+import { cpSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { VantResolver } from '@vant/auto-import-resolver';
@@ -20,7 +21,26 @@ export default defineConfig(async () => ({
       resolvers: [VantResolver()],
     }),
     nodePolyfills(),
+    {
+      name: 'wuji-public-assets',
+      apply: 'build',
+      writeBundle({ dir }) {
+        if (!dir)
+          throw new Error('缺少构建输出目录');
+        // 源编辑器只编辑 JavaScript，保留编辑器和 TS worker 及中英文界面。
+        const publicDir = path.resolve(__dirname, 'public');
+        cpSync(publicDir, dir, {
+          recursive: true,
+          filter(file) {
+            const name = path.relative(publicDir, file).split(path.sep).join('/');
+            return !/^vs\/assets\/(?:css|html|json)\.worker-/.test(name)
+              && !/^vs\/nls\.messages\.(?!zh-cn\.|zh-tw\.)/.test(name);
+          },
+        });
+      },
+    },
   ],
+  build: { copyPublicDir: false },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, `./src`),

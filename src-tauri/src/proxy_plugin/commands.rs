@@ -26,11 +26,7 @@ const MAX_REDIRECT_COUNT: u8 = 10;
 static ACTUAL_PORT: AtomicU16 = AtomicU16::new(0);
 static CAST_ACTUAL_PORT: AtomicU16 = AtomicU16::new(0);
 
-fn insert_header_pair(
-    header_map: &mut reqwest::header::HeaderMap,
-    name: &str,
-    value: &str,
-) {
+fn insert_header_pair(header_map: &mut reqwest::header::HeaderMap, name: &str, value: &str) {
     if let Ok(header_name) = name.parse::<http::header::HeaderName>() {
         if let Ok(header_value) = http::HeaderValue::from_str(value) {
             header_map.insert(header_name, header_value);
@@ -120,13 +116,13 @@ fn get_m3u8_content_with_redirect(
         merge_headers(&mut header_map, reqwest_headers, &excluded_headers[..]);
 
         // Create HTTP client
-        let client = get_m3u8_http_client(&url, &header_map);
+        let client = get_m3u8_http_client();
 
         #[cfg(debug_assertions)]
         println!("[M3U8] Request: url={}, headers={:?}", &url, &header_map);
 
         // Send request
-        let response = match client.get(&url).send().await {
+        let response = match client.get(&url).headers(header_map).send().await {
             Ok(resp) => resp,
             Err(e) => {
                 eprintln!("[M3U8] Request failed: {}", e);
@@ -394,9 +390,9 @@ async fn get_ts_content_async(
     ];
     let reqwest_headers = convert_to_reqwest_headers(headers);
     merge_headers(&mut header_map, reqwest_headers, &excluded_headers[..]);
-    let client = get_m3u8_http_client(&url, &header_map);
+    let client = get_m3u8_http_client();
 
-    let response = match client.get(&url).send().await {
+    let response = match client.get(&url).headers(header_map).send().await {
         Ok(res) => res,
         Err(e) => {
             eprintln!("[TS] Request failed: {}", e);
@@ -551,7 +547,7 @@ fn handle_proxy_request_with_redirect(
         );
 
         // Create HTTP client (with certificate verification disabled)
-        let client = get_proxy_http_client(&url, &header_map, true);
+        let client = get_proxy_http_client();
 
         // Build request
         let reqwest_request = match client
@@ -686,86 +682,75 @@ fn convert_to_reqwest_method(method: &warp::http::Method) -> reqwest::Method {
     }
 }
 
-fn get_m3u8_http_client(_url: &str, headers: &reqwest::header::HeaderMap) -> reqwest::Client {
-    let mut headers = headers.clone();
+fn get_m3u8_http_client() -> reqwest::Client {
+    static CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
+        let mut headers = reqwest::header::HeaderMap::new();
 
-    // Set default User-Agent for M3U8 requests (PotPlayer compatible)
-    if !headers.contains_key(reqwest::header::USER_AGENT) {
+        // Set default User-Agent for M3U8 requests (PotPlayer compatible)
         headers.insert(
             reqwest::header::USER_AGENT,
             reqwest::header::HeaderValue::from_static(
                 "(Windows NT 10.0; WOW64) PotPlayer/25.06.25",
             ),
         );
-    }
 
-    if !headers.contains_key(reqwest::header::ACCEPT) {
         headers.insert(
             reqwest::header::ACCEPT,
             reqwest::header::HeaderValue::from_static("*/*"),
         );
-    }
 
-    reqwest::Client::builder()
-        .default_headers(headers)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-        .http1_title_case_headers()
-        .build()
-        .expect("Failed to build M3U8 HTTP client")
+        reqwest::Client::builder()
+            .default_headers(headers)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+            .http1_title_case_headers()
+            .build()
+            .expect("Failed to build M3U8 HTTP client")
+    });
+    CLIENT.clone()
 }
 
-fn get_proxy_http_client(
-    _url: &str,
-    headers: &reqwest::header::HeaderMap,
-    danger_accept_invalid_certs: bool,
-) -> reqwest::Client {
-    let mut headers = headers.clone();
-
-    // Set default headers for proxy requests (Chrome compatible)
-    if !headers.contains_key(reqwest::header::USER_AGENT) {
+fn get_proxy_http_client() -> reqwest::Client {
+    static CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
+        let mut headers = reqwest::header::HeaderMap::new();
+        // Set default headers for proxy requests (Chrome compatible)
         headers.insert(
             reqwest::header::USER_AGENT,
             reqwest::header::HeaderValue::from_static(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
             ),
         );
-    }
 
-    if !headers.contains_key(reqwest::header::ACCEPT) {
         headers.insert(
             reqwest::header::ACCEPT,
             reqwest::header::HeaderValue::from_static("*/*"),
         );
-    }
 
-    if !headers.contains_key(reqwest::header::ACCEPT_ENCODING) {
         headers.insert(
             reqwest::header::ACCEPT_ENCODING,
             reqwest::header::HeaderValue::from_static("gzip, deflate, br, zstd"),
         );
-    }
 
-    if !headers.contains_key(reqwest::header::ACCEPT_LANGUAGE) {
         headers.insert(
             reqwest::header::ACCEPT_LANGUAGE,
             reqwest::header::HeaderValue::from_static("zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7"),
         );
-    }
 
-    headers.insert(
-        reqwest::header::UPGRADE_INSECURE_REQUESTS,
-        reqwest::header::HeaderValue::from_static("1"),
-    );
+        headers.insert(
+            reqwest::header::UPGRADE_INSECURE_REQUESTS,
+            reqwest::header::HeaderValue::from_static("1"),
+        );
 
-    reqwest::Client::builder()
-        .default_headers(headers)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-        .danger_accept_invalid_certs(danger_accept_invalid_certs)
-        .danger_accept_invalid_hostnames(danger_accept_invalid_certs)
-        .build()
-        .expect("Failed to build proxy HTTP client")
+        reqwest::Client::builder()
+            .default_headers(headers)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+            .danger_accept_invalid_certs(true)
+            .danger_accept_invalid_hostnames(true)
+            .build()
+            .expect("Failed to build proxy HTTP client")
+    });
+    CLIENT.clone()
 }
 
 /// Encode headers into a URL path segment.
@@ -775,8 +760,7 @@ fn encode_headers_to_string(headers: &HashMap<String, String>) -> String {
         return encode("_").into_owned();
     }
 
-    let headers_str =
-        serde_json::to_string(headers).unwrap_or_else(|_| "{}".to_string());
+    let headers_str = serde_json::to_string(headers).unwrap_or_else(|_| "{}".to_string());
     encode(&headers_str).into_owned()
 }
 
@@ -988,10 +972,7 @@ mod tests {
             "User-Agent".to_string(),
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
         );
-        headers.insert(
-            "Referer".to_string(),
-            "https://www.antbyw.com/".to_string(),
-        );
+        headers.insert("Referer".to_string(), "https://www.antbyw.com/".to_string());
 
         let encoded = encode_headers_to_string(&headers);
         let parsed = parse_encoded_headers(&encoded);

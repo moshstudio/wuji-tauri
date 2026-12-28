@@ -1,9 +1,10 @@
-<script setup lang="ts"></script>
+<script setup lang="ts">
+import HomeDashboard from '@/components/home/HomeDashboard.vue';
+import MSidebar from '@/components/sidebar/MSidebar.vue';
+</script>
 
 <template>
-  <div class="flex h-full w-full items-center justify-center">
-    <van-loading />
-  </div>
+  <HomeDashboard>
+    <MSidebar />
+  </HomeDashboard>
 </template>
-
-<style scoped lang="less"></style>

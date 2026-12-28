@@ -6,7 +6,9 @@ import {
   incomingWinsPull,
   rememberEntityTs,
 } from './clock';
+import { discardEmptyDefault, missingShelfMeta } from './defaultShelf';
 import { applyHistoryChanges, isHistorySyncType } from './historyMerge';
+import { mergeLikes } from './likes';
 import {
   applySubscribeDelete,
   applySubscribeUpsert,
@@ -62,11 +64,12 @@ function applyShelfChange(
   shelves: any[],
   change: SyncEntityChange,
   itemKey: 'books' | 'comics' | 'videos' | 'photos',
+  forceDelete: boolean,
 ): any[] {
   if (change.kind === 'shelf') {
     if (change.deleted) {
       const existing = shelves.find(s => s.id === change.entityId);
-      if (existing && !incomingWinsPull(changeClock(change), shelfClock(existing)))
+      if (!forceDelete && existing && !incomingWinsPull(changeClock(change), shelfClock(existing)))
         return shelves;
       return shelves.filter(s => s.id !== change.entityId);
     }
@@ -100,7 +103,7 @@ function applyShelfChange(
       const existing = (shelf[itemKey] || []).find(
         (it: any) => getItemId(it, itemKey) === change.entityId,
       );
-      if (existing && !incomingWinsPull(changeClock(change), clockFromItem(existing)))
+      if (!forceDelete && existing && !incomingWinsPull(changeClock(change), clockFromItem(existing)))
         return shelves;
       shelf[itemKey] = (shelf[itemKey] || []).filter(
         (it: any) => getItemId(it, itemKey) !== change.entityId,
@@ -109,9 +112,7 @@ function applyShelfChange(
     }
     if (!shelf) {
       shelf = {
-        id: parentId || 'default',
-        name: '默认',
-        createTime: change.clientUpdatedAt,
+        ...missingShelfMeta(itemKey, parentId, change.clientUpdatedAt),
         [itemKey]: [],
       };
       shelves.push(shelf);
@@ -141,7 +142,7 @@ function applySongChange(data: any, change: SyncEntityChange) {
       return data;
     }
     if (change.payload)
-      data.songLikeShelf = change.payload;
+      data.songLikeShelf = mergeLikes(data.songLikeShelf, change.payload, change.clientUpdatedAt, change.entityId);
     return data;
   }
   if (change.kind === 'songPlaylist') {
@@ -177,6 +178,7 @@ export function applyEntityChangesToData(
   data: any,
   changes: SyncEntityChange[],
   tombs: SubscribeTomb[] = [],
+  forceDelete = false,
 ): { data: any; tombs: SubscribeTomb[]; removedIds: string[] } {
   if (!changes?.length)
     return { data, tombs, removedIds: [] };
@@ -192,6 +194,7 @@ export function applyEntityChangesToData(
       type,
       Array.isArray(data) ? data : [],
       changes,
+      { force: forceDelete },
     );
     return { data: result.list, tombs, removedIds: result.removedIds };
   }
@@ -206,7 +209,7 @@ export function applyEntityChangesToData(
       change.clientUpdatedAt,
     );
     if (itemKey) {
-      next = applyShelfChange(next, change, itemKey);
+      next = applyShelfChange(next, change, itemKey, forceDelete);
     }
     else if (type === SyncTypeEnum.SubscribeSource) {
       if (change.kind === 'subscribe') {
@@ -216,7 +219,7 @@ export function applyEntityChangesToData(
             Number(local?.contentUpdatedAt || 0),
             Number(local?.flagsUpdatedAt || 0),
           );
-          if (local && localTs > change.clientUpdatedAt)
+          if (!forceDelete && local && localTs > change.clientUpdatedAt)
             continue;
           nextTombs = upsertSubscribeTomb(
             nextTombs,
@@ -258,7 +261,7 @@ export function applyEntityChangesToData(
     }
   }
 
-  return { data: next, tombs: nextTombs, removedIds: [] };
+  return { data: itemKey ? discardEmptyDefault(next, itemKey) : next, tombs: nextTombs, removedIds: [] };
 }
 
 function patchShelfItem(
@@ -298,6 +301,23 @@ export function applyPatchConflictsToData(
   conflict: SyncPatchConflict,
   tombs: SubscribeTomb[] = [],
 ): { data: any; tombs: SubscribeTomb[]; removedIds: string[] } {
+  if (conflict.deleted) {
+    // 本地修改已被明确拒绝，即使其开关时间更新也不能复活已删除的订阅包。
+    let kind = 'item';
+    if (conflict.op === 'removeShelf' || conflict.op === 'upsertShelf')
+      kind = 'shelf';
+    else if (type === SyncTypeEnum.SubscribeSource)
+      kind = 'subscribe';
+    else if (type === SyncTypeEnum.SongShelf)
+      kind = conflict.op === 'upsertSongLike' ? 'songLike' : 'songPlaylist';
+    return applyEntityChangesToData(type, data, [{
+      kind,
+      entityId: conflict.entityId,
+      parentId: conflict.parentId,
+      clientUpdatedAt: Number(conflict.serverUpdatedAt || 0),
+      deleted: true,
+    }], tombs, true);
+  }
   const payload = conflict.payload;
   if (isHistorySyncType(type) && payload) {
     const result = applyHistoryChanges(
@@ -347,6 +367,7 @@ export function applyPatchConflictsToData(
         local: idx >= 0 ? data[idx] : undefined,
         incoming: payload as any,
         incomingTs,
+        mode: 'snapshot',
         tomb: tombs.find(t => t.sourceId === conflict.entityId),
       });
       if (result.source) {
@@ -365,7 +386,7 @@ export function applyPatchConflictsToData(
 
   if (type === SyncTypeEnum.SongShelf) {
     if (conflict.op === 'upsertSongLike' && payload) {
-      data.songLikeShelf = payload;
+      data.songLikeShelf = mergeLikes(data.songLikeShelf, payload, conflict.serverUpdatedAt || 1, conflict.entityId);
     }
     else if (conflict.op === 'removeSongPlaylist' && payload) {
       const bucket

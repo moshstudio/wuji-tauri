@@ -1,14 +1,16 @@
 import type { PhotoItem, PhotoShelf } from '@wuji-tauri/source-extension';
-import { debounceFilter, useStorage, useStorageAsync } from '@vueuse/core';
 
+import { defaultShelfMeta } from '@wuji-tauri/sync';
 import _ from 'lodash';
-import { nanoid } from 'nanoid';
 
+import { nanoid } from 'nanoid';
 import { defineStore } from 'pinia';
 
 import { showToast } from 'vant';
-import { markRaw } from 'vue';
+
 import { SyncTypes } from '@/types/sync';
+import { mediaKey, sameMedia, syncKey } from '@/utils/shelfIdentity';
+import { useAccountData } from './accountData';
 import { enqueueOp } from './cloudSyncOps';
 import { createKVStore } from './utils';
 
@@ -16,44 +18,16 @@ export const usePhotoShelfStore = defineStore('photoShelfStore', () => {
   const kvStorage = createKVStore('photoShelfStore');
   const storage = kvStorage.storage;
 
-  const photoShelf = useStorageAsync<PhotoShelf[]>(
+  const photoShelf = useAccountData<PhotoShelf[]>(
+    SyncTypes.PhotoShelf,
     'photoShelf',
-    [
-      {
-        id: nanoid(),
-        name: '默认收藏',
-        photos: [],
-        createTime: Date.now(),
-      },
-    ],
+    [{ ...defaultShelfMeta('photos'), photos: [] }],
     storage,
-    {
-      eventFilter: debounceFilter(500),
-    },
+    500,
   );
 
-  const tabIndex = useStorage<number>('photoShelfTabIndex', 0);
-
-  const photoInShelf = (itemId: string, shelfId?: string): boolean => {
-    if (shelfId) {
-      return (
-        photoShelf.value
-          .find(item => item.id === shelfId)
-          ?.photos
-          .some(item => item.id === itemId) || false
-      );
-    }
-    else {
-      console.log(photoShelf.value);
-
-      for (const shelf of photoShelf.value) {
-        if (shelf.photos.find(item => item.id === itemId)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
+  const photoInShelf = (photo: PhotoItem, shelfId?: string) => photoShelf.value.some(shelf =>
+    (!shelfId || shelf.id === shelfId) && shelf.photos.some(item => sameMedia(item, photo)));
   const addPhotoToShelf = (item: PhotoItem, shelfId?: string) => {
     const shelf = shelfId
       ? photoShelf.value.find(item => item.id === shelfId)
@@ -63,22 +37,21 @@ export const usePhotoShelfStore = defineStore('photoShelfStore', () => {
       return false;
     }
 
-    if (shelf.photos.find(i => i.id === item.id)) {
+    if (shelf.photos.find(i => sameMedia(i, item))) {
       showToast('已存在');
       return false;
     }
     else {
-      item.extra ||= {};
-      item.extra.selected ||= false; // 用作从书架中删除
       const now = Date.now();
-      shelf.photos.push(_.cloneDeep(item));
+      const entry = { ..._.cloneDeep(item), createTime: now, _sourceScoped: true };
+      shelf.photos.push(entry);
       showToast(`已添加到 ${shelf.name}`);
       enqueueOp({
         type: SyncTypes.PhotoShelf,
         op: 'upsertItem',
-        entityId: item.id,
+        entityId: mediaKey(item),
         parentId: shelf.id,
-        payload: { ..._.cloneDeep(item), createTime: now },
+        payload: _.cloneDeep(entry),
         clientUpdatedAt: now,
       });
       return true;
@@ -118,19 +91,14 @@ export const usePhotoShelfStore = defineStore('photoShelfStore', () => {
       showToast('收藏夹不存在');
       return false;
     }
-    shelf.photos = _.filter(shelf.photos, (i) => {
-      if (_.isArray(item)) {
-        return !_.some(item, { id: i.id });
-      }
-      return i.id !== item.id;
-    });
-    const items = _.isArray(item) ? item : [item];
+    const targets = new Set(_.castArray(item).map(mediaKey));
+    const items = _.remove(shelf.photos, photo => targets.has(mediaKey(photo)));
     const now = Date.now();
     for (const photo of items) {
       enqueueOp({
         type: SyncTypes.PhotoShelf,
         op: 'removeItem',
-        entityId: photo.id,
+        entityId: syncKey(photo, photo),
         parentId: shelf.id,
         clientUpdatedAt: now,
       });
@@ -153,27 +121,18 @@ export const usePhotoShelfStore = defineStore('photoShelfStore', () => {
   };
 
   const syncData = () => {
-    return markRaw(photoShelf.value);
+    return photoShelf.value;
   };
   const loadSyncData = async (data: PhotoShelf[]) => {
     photoShelf.value = data;
   };
   const clear = async () => {
-    photoShelf.value = [
-      {
-        id: nanoid(),
-        name: '默认收藏',
-        photos: [],
-        createTime: Date.now(),
-      },
-    ];
-    await storage.clear();
+    photoShelf.value = [{ ...defaultShelfMeta('photos'), photos: [] }];
   };
 
   return {
     storage,
     photoShelf,
-    tabIndex,
     photoInShelf,
     addPhotoToShelf,
     createShelf,

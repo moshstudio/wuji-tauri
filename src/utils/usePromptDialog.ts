@@ -1,5 +1,4 @@
-import type { DialogOptions, FieldType } from 'vant';
-import type { Ref } from 'vue';
+import type { FieldType } from 'vant';
 import { closeDialog, showDialog, showToast } from 'vant';
 import { h, ref } from 'vue';
 import PromptDialog from '@/components/dialog/PromptDialog.vue';
@@ -18,57 +17,47 @@ interface PromptDialogOptions {
 export function showPromptDialog(
   options: PromptDialogOptions = {},
 ): Promise<string | null> {
-  options.formatter ||= (value: string) => {
-    return value.replace(/[^\w\u4E00-\u9FA5\-]/g, '');
-  };
+  const input = ref(options.defaultValue || '');
+  const formatter = options.formatter || ((value: string) => value.replace(/[^\w\u4E00-\u9FA5\-]/g, ''));
   return new Promise((resolve) => {
-    const inputRef: Ref<string> = ref(options.defaultValue || '');
+    function finish(confirm: boolean) {
+      const value = input.value.trim();
+      if (confirm && !value) {
+        showToast('请输入内容');
+        return false;
+      }
+      resolve(confirm ? value : null);
+      return true;
+    }
 
-    showDialog({
+    void showDialog({
       title: options.title || '输入',
-      message: () =>
-        h(PromptDialog, {
-          'modelValue': inputRef.value,
-          'onUpdate:modelValue': (val: string) => (inputRef.value = val),
-          'onEnter': () => {
-            if (!inputRef.value.trim()) {
-              showToast('请输入内容');
-              return false;
-            }
+      message: () => h(PromptDialog, {
+        'modelValue': input.value,
+        'onUpdate:modelValue': (value: string) => input.value = value,
+        'onEnter': () => {
+          if (finish(true))
             closeDialog();
-            resolve(inputRef.value.trim());
-          },
-          'placeholder': options.placeholder,
-          'inputType': options.inputType || 'text',
-          'formatter': options.formatter,
-        }),
+        },
+        'onCancel': () => {
+          finish(false);
+          closeDialog();
+        },
+        'onDismiss': () => resolve(null),
+        'placeholder': options.placeholder || options.message || '请输入内容',
+        'inputType': options.inputType || 'text',
+        formatter,
+      }),
       closeOnClickOverlay: true,
       destroyOnClose: true,
-      className: 'custom-prompt-dialog',
+      className: 'media-form-dialog',
       showCancelButton: true,
-
       confirmButtonText: options.confirmText || '确认',
       cancelButtonText: options.cancelText || '取消',
       closeOnPopstate: true,
-
-      // 关键：自定义对话框内容
       messageAlign: 'left',
       teleport: 'body',
-
-      // 自定义内容渲染
-      beforeClose: (action: string) => {
-        if (action === 'confirm') {
-          if (!inputRef.value.trim()) {
-            showToast('请输入内容');
-            return false;
-          }
-          resolve(inputRef.value.trim());
-        }
-        else {
-          resolve(null);
-        }
-        return true; // 关闭对话框
-      },
-    } as DialogOptions & { message?: any });
+      beforeClose: action => finish(action === 'confirm'),
+    }).catch(() => resolve(null));
   });
 }

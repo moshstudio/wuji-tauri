@@ -3,17 +3,19 @@ import type {
   ComicChapter,
   ComicContent,
   ComicItem,
-  ComicList,
 } from '@wuji-tauri/source-extension';
 import type { ComicSource } from '@/types';
 import { onMountedOrActivated } from '@vant/use';
-import _ from 'lodash';
 import { storeToRefs } from 'pinia';
 import { keepScreenOn } from 'tauri-plugin-keep-screen-on-api';
 import { showToast } from 'vant';
-import { computed, onDeactivated, ref, watch } from 'vue';
-import ComicSwitchSourceDialog from '@/components/dialog/ComicSwitchSource.vue';
+import { computed, onDeactivated, onUnmounted, ref, toRaw, useTemplateRef, watch } from 'vue';
+import ComicSourcePicker from '@/components/dialog/ComicSourcePicker.vue';
+import ChapterDownloadSheet from '@/components/download/ChapterDownloadSheet.vue';
 import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
+import ReaderFeedback from '@/components/reader/ReaderFeedback.vue';
+import SourceReplacement from '@/components/reader/SourceReplacement.vue';
+import { pendingSourceSwitch, previewItem } from '@/hooks/useShelfSourceSwitch';
 import AppComicRead from '@/layouts/app/comic/ComicRead.vue';
 import DesktopComicRead from '@/layouts/desktop/comic/ComicRead.vue';
 import { router } from '@/router';
@@ -21,13 +23,10 @@ import {
   useComicShelfStore,
   useComicStore,
   useDisplayStore,
-  useDownloadStore,
   useStore,
   useSubscribeSourceStore,
 } from '@/store';
-import { useBackStore } from '@/store/backStore';
 import { retryOnFalse } from '@/utils';
-import { createCancellableFunction } from '@/utils/cancelableFunction';
 import { ensureSource } from '@/utils/sourceAccess';
 
 const { chapterId, comicId, sourceId } = defineProps<{
@@ -37,11 +36,12 @@ const { chapterId, comicId, sourceId } = defineProps<{
 }>();
 
 const store = useStore();
-const backStore = useBackStore();
 const displayStore = useDisplayStore();
 const comicStore = useComicStore();
 const shelfStore = useComicShelfStore();
-const downloadStore = useDownloadStore();
+const showChapterDownload = ref(false);
+const loadingMessage = ref('');
+const chapterFailed = ref(false);
 const subscribeStore = useSubscribeSourceStore();
 const { comicShelf } = storeToRefs(shelfStore);
 
@@ -53,77 +53,30 @@ const readingContent = ref<ComicContent>();
 const showSettingDialog = ref(false);
 const showNavBar = ref(true);
 
-/**
- * 实现切换源功能
- */
-const showSwitchSourceDialog = ref(false);
-const allSourceResults = ref<ComicItem[]>([]);
-
-const searchAllSources = createCancellableFunction(
-  async (signal: AbortSignal, targetComic?: ComicItem) => {
-    allSourceResults.value = [];
-    if (!targetComic)
-      return;
-    await Promise.all(
-      store.comicSources.map(async (comicSource) => {
-        await store.comicSearch(comicSource, targetComic.title);
-        if (signal.aborted)
-          return;
-        if (comicSource.list) {
-          for (const b of _.castArray<ComicList>(comicSource.list)[0].list) {
-            if (b.title === targetComic.title) {
-              if (signal.aborted)
-                return;
-              const detailedComic = await store.comicDetail(comicSource, b);
-              if (detailedComic) {
-                allSourceResults.value.push(detailedComic);
-                return;
-              }
-            }
-          }
-        }
-      }),
-    );
-  },
-);
-
-async function switchSource(newComicItem: ComicItem) {
-  if (!readingChapter.value) {
-    showToast('请重新加载章节');
-    return;
-  }
-  if (!newComicItem.chapters) {
-    showToast('章节为空');
-    return;
-  }
-  const chapter
-    = newComicItem.chapters?.find(chapter => chapter.id === chapterId)
-      || newComicItem.chapters?.find(
-        chapter => chapter.title === readingChapter.value?.title,
-      )
-      || newComicItem.chapters?.[
-        comic.value?.chapters?.findIndex(chapter => chapter.id === chapterId)
-        || 0
-      ];
-  if (!chapter) {
-    showToast('章节不存在');
-    return;
-  }
-
-  chapter.readingPage = readingChapter.value.readingPage;
-  showSwitchSourceDialog.value = false;
-  router.push({
-    name: 'ComicRead',
-    params: {
-      chapterId: chapter.id,
-      comicId: newComicItem.id,
-      sourceId: newComicItem.sourceId,
-    },
-  });
+const picker = useTemplateRef('picker');
+const imageReady = ref(false);
+function openPicker() {
+  picker.value?.open(comic.value, readingChapter.value);
 }
 
-const loadData = retryOnFalse({ onFailed: backStore.back })(async () => {
+function imageLoaded(content: ComicContent) {
+  if (imageReady.value || readingContent.value !== content || !comic.value || !readingChapter.value)
+    return;
+  imageReady.value = true;
+  if (pendingSourceSwitch('comic', comic.value))
+    shelfStore.updateComicHistoryInfo(comic.value, readingChapter.value);
+  else
+    shelfStore.updateComicReadInfo(comic.value, readingChapter.value);
+}
+
+let generation = 0;
+onUnmounted(() => generation++);
+
+const loadData = retryOnFalse()(async (ticket: number) => {
+  if (ticket !== generation)
+    return true;
   comic.value = undefined;
+  comicSource.value = undefined;
   chapterList.value = [];
   readingChapter.value = undefined;
   readingContent.value = undefined;
@@ -133,63 +86,82 @@ const loadData = retryOnFalse({ onFailed: backStore.back })(async () => {
   }
 
   const loaded = await subscribeStore.waitForLoaded();
+  if (ticket !== generation)
+    return true;
   if (!loaded) {
     showToast('订阅源加载超时，请稍后重试');
     return false;
   }
 
-  const ensured = await ensureSource(sourceId, 'comic');
+  const saved = shelfStore.findSavedComic(sourceId, comicId);
+  const ensured = await ensureSource(sourceId, 'comic', { silentMissing: !!saved });
+  if (ticket !== generation)
+    return true;
   if (!ensured.ok) {
-    return false;
+    if (saved) {
+      comic.value = saved.comic;
+      readingChapter.value = saved.lastReadChapter?.id === chapterId
+        ? saved.lastReadChapter
+        : saved.comic.chapters?.find(ch => ch.id === chapterId) ?? saved.lastReadChapter;
+      if (ensured.action !== 'cancelled')
+        void picker.value?.offer(comic.value, readingChapter.value);
+    }
+    return true;
   }
   comicSource.value = ensured.source;
-  comic.value = store.getComicItem(comicSource.value, comicId);
+  comic.value = previewItem('comic', sourceId, comicId) ?? store.getComicItem(comicSource.value, comicId);
   if (!comic.value) {
     return false;
   }
 
   return true;
 });
-async function loadChapter(chapter?: ComicChapter) {
-  if (!comic.value) {
-    showToast('漫画不存在');
-    backStore.back();
-    return;
-  }
-  if (!comic.value.chapters?.length) {
-    if (!comicSource.value) {
-      const ensured = await ensureSource(sourceId, 'comic');
-      if (!ensured.ok)
+async function loadChapter(reload = false) {
+  const ticket = ++generation;
+  const current = () => ticket === generation;
+  loadingMessage.value = '正在打开漫画';
+  chapterFailed.value = false;
+  imageReady.value = false;
+  readingContent.value = undefined;
+  try {
+    if ((reload || !comic.value || !comicSource.value) && !(await loadData(ticket)))
+      throw new Error('漫画加载失败');
+    if (!current())
+      return;
+    if (!comic.value || !comicSource.value)
+      throw new Error('漫画加载失败');
+    const item = comic.value;
+    const source = comicSource.value;
+    let chapter = item.chapters?.find(c => c.id === chapterId);
+    if (!chapter) {
+      loadingMessage.value = '正在获取目录';
+      const detail = await store.comicDetail(source, item, { silent: true });
+      if (!current())
         return;
-      comicSource.value = ensured.source;
+      if (detail)
+        Object.assign(item, detail);
+      chapter = item.chapters?.find(c => c.id === chapterId);
     }
-    const ret = await store.comicDetail(comicSource.value, comic.value);
-    if (ret) {
-      Object.assign(comic.value, ret);
-    }
+    if (!chapter)
+      throw new Error('未找到本话');
+    chapterList.value = item.chapters || [];
+    readingChapter.value = chapter;
+    showNavBar.value = true;
+    loadingMessage.value = '正在加载本话图片';
+    const content = await store.comicRead(source, item, chapter);
+    if (!current())
+      return;
+    if (!content?.photos?.length)
+      throw new Error('本话内容为空');
+    readingContent.value = content;
   }
-  if (!chapter) {
-    chapter = comic.value.chapters?.find(chapter => chapter.id === chapterId);
+  catch {
+    if (current())
+      chapterFailed.value = true;
   }
-
-  if (!chapter) {
-    showToast('章节不存在');
-    backStore.back();
-    return;
-  }
-  shelfStore.updateComicReadInfo(comic.value, chapter);
-  showNavBar.value = true;
-  const displayStore = useDisplayStore();
-  const t = displayStore.showToast();
-  chapterList.value = comic.value.chapters || [];
-  readingChapter.value = chapter;
-  readingContent.value
-    = (await store.comicRead(comicSource.value!, comic.value, chapter))
-      || undefined;
-
-  displayStore.closeToast(t);
-  if (!readingContent.value) {
-    showToast('本章内容为空');
+  finally {
+    if (current())
+      loadingMessage.value = '';
   }
 }
 
@@ -253,7 +225,7 @@ function toChapter(chapter: ComicChapter) {
 }
 
 async function resfreshChapter() {
-  await loadChapter(undefined);
+  await loadChapter();
 }
 
 const comicInShelf = computed(() => {
@@ -261,7 +233,7 @@ const comicInShelf = computed(() => {
     return false;
   for (const item of comicShelf.value) {
     for (const comic of item.comics) {
-      if (comic.comic.id === comicId) {
+      if (comic.comic.id === comicId && comic.comic.sourceId === sourceId) {
         return true;
       }
     }
@@ -297,22 +269,19 @@ const selectShelfActions = computed(() => {
   });
 });
 
-async function onDownload() {
+function onDownload() {
   if (comic.value && comicSource.value) {
     if (!comic.value.chapters?.length) {
       showToast('章节列表加载中，请稍后');
       return;
     }
-    await downloadStore.startComicDownload(comic.value, comicSource.value);
+    showChapterDownload.value = true;
   }
 }
 
 watch(
   [() => chapterId, () => comicId, () => sourceId],
-  async () => {
-    await loadData();
-    await loadChapter();
-  },
+  () => loadChapter(true),
   { immediate: true },
 );
 
@@ -320,7 +289,6 @@ watch(
   comic,
   (b) => {
     comicStore.readingComic = b;
-    allSourceResults.value = [];
   },
   { immediate: true },
 );
@@ -329,6 +297,9 @@ watch(readingChapter, c => (comicStore.readingChapter = c), {
 });
 
 onMountedOrActivated(() => {
+  const preview = previewItem('comic', sourceId, comicId);
+  if (preview && comic.value && toRaw(comic.value) !== toRaw(preview))
+    void loadChapter(true);
   if (displayStore.isAndroid && displayStore.comicKeepScreenOn) {
     keepScreenOn(true);
   }
@@ -341,7 +312,15 @@ onDeactivated(() => {
 </script>
 
 <template>
-  <PlatformSwitch>
+  <PlatformSwitch class="relative">
+    <ChapterDownloadSheet
+      v-if="comic && comicSource"
+      v-model:show="showChapterDownload"
+      category="Comic"
+      :item="comic"
+      :source-id="comicSource.item.id"
+      :current="readingChapter?.id"
+    />
     <template #app>
       <AppComicRead
         :comic="comic"
@@ -352,12 +331,8 @@ onDeactivated(() => {
         :in-shelf="comicInShelf"
         :add-to-shelf="addToShelf"
         :show-setting="() => (showSettingDialog = true)"
-        :show-switch-source="
-          () => {
-            showSwitchSourceDialog = true;
-            searchAllSources(comic);
-          }
-        "
+        :show-switch-source="openPicker"
+        :on-image-loaded="imageLoaded"
         :to-chapter="toChapter"
         :prev-chapter="prevChapter"
         :next-chapter="nextChapter"
@@ -375,12 +350,8 @@ onDeactivated(() => {
         :in-shelf="comicInShelf"
         :add-to-shelf="addToShelf"
         :show-setting="() => (showSettingDialog = true)"
-        :show-switch-source="
-          () => {
-            showSwitchSourceDialog = true;
-            searchAllSources(comic);
-          }
-        "
+        :show-switch-source="openPicker"
+        :on-image-loaded="imageLoaded"
         :to-chapter="toChapter"
         :prev-chapter="prevChapter"
         :next-chapter="nextChapter"
@@ -388,37 +359,26 @@ onDeactivated(() => {
         :on-download="onDownload"
       />
     </template>
-    <ComicSwitchSourceDialog
-      v-model:show="showSwitchSourceDialog"
-      :comic="comic"
-      :search-result="allSourceResults"
-      :search="searchAllSources"
-      :select="switchSource"
+    <ReaderFeedback
+      :pending="loadingMessage" :failed="chapterFailed" :has-content="!!readingContent?.photos?.length"
+      :can-switch="!!comic" @retry="resfreshChapter" @switch="openPicker"
+    />
+    <ComicSourcePicker ref="picker" />
+    <SourceReplacement
+      kind="comic" :item="comic" :chapter="readingChapter" :source="comicSource?.item.name"
+      :ready="imageReady && !chapterFailed && !loadingMessage"
     />
     <van-dialog
       v-model:show="showSettingDialog"
       title="阅读设置"
       close-on-click-overlay
-      :show-confirm-button="false"
-      class="setting-dialog"
+      confirm-button-text="完成"
+      class="media-form-dialog"
     >
       <div class="flex flex-col gap-2 p-2 text-sm">
-        <van-cell v-if="displayStore.isAndroid" title="保持屏幕常亮">
-          <template #value>
-            <van-switch
-              v-model="displayStore.bookKeepScreenOn"
-              @change="
-                (v) => {
-                  displayStore.bookKeepScreenOn = v;
-                  if (v) {
-                    keepScreenOn(true);
-                  }
-                  else {
-                    keepScreenOn(false);
-                  }
-                }
-              "
-            />
+        <van-cell v-if="displayStore.isAndroid" title="保持屏幕常亮" center>
+          <template #right-icon>
+            <van-switch v-model="displayStore.comicKeepScreenOn" aria-label="保持屏幕常亮" @change="keepScreenOn" />
           </template>
         </van-cell>
         <van-cell v-else title="暂无设置" />
@@ -426,6 +386,7 @@ onDeactivated(() => {
     </van-dialog>
     <van-action-sheet
       v-model:show="showSelectShelf"
+      class="media-sheet"
       :actions="selectShelfActions"
       cancel-text="取消"
       title="选择书架"

@@ -389,6 +389,7 @@ export enum SongPlayMode {
     random = "random"
 }
 export interface SongInfo {
+    isTrial?: boolean;
     name?: string;
     artists?: ArtistInfo[] | string[];
     id: string;
@@ -461,6 +462,7 @@ export interface PlaylistList {
 }
 export type SongSize = '128k' | '320k' | 'flac' | '';
 export interface SongUrlMap {
+    isTrial?: boolean;
     '128k'?: string;
     '128'?: string;
     '320k'?: string;

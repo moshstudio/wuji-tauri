@@ -1,21 +1,22 @@
 <script setup lang="ts">
 import type { PhotoSource } from '@/types';
-import { LiquidGlassContainer } from '@tinymomentum/liquid-glass-vue';
-import { WPhotoCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { ref } from 'vue';
-import ResponsiveGrid2 from '@/components/grid/ResponsiveGrid2.vue';
+import AppPullRefresh from '@/components/AppPullRefresh.vue';
+import MediaGrid from '@/components/grid/MediaGrid.vue';
+import PosterCard from '@/components/grid/PosterCard.vue';
 import WHeader from '@/components/header/WHeader.vue';
-import NoEnabledSourceEmpty from '@/components/source/NoEnabledSourceEmpty.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
+import SearchStatus from '@/components/search/SearchStatus.vue';
+import SourceLoading from '@/components/search/SourceLoading.vue';
+import NoEnabledSourceEmpty from '@/components/source/NoEnabledSourceEmpty.vue';
 import { router } from '@/router';
 import { useDisplayStore } from '@/store';
-import { sleep } from '@/utils';
 
 const props = defineProps<{
   photoSources: PhotoSource[];
   recommend: (force?: boolean) => void;
-  search: (keyword: string) => void;
+  search: (keyword: string) => Promise<void>;
   toPage: (source: PhotoSource, pageNo: number) => void;
   openBaseUrl: (item: PhotoSource) => void;
 }>();
@@ -28,16 +29,20 @@ const { paginationPosition } = storeToRefs(displayStore);
 const isRefreshing = ref(false);
 async function onRefresh() {
   isRefreshing.value = true;
-  props.search(searchValue.value);
-  await sleep(1000);
-  isRefreshing.value = false;
+  try {
+    await props.search(searchValue.value);
+  }
+  finally {
+    isRefreshing.value = false;
+  }
 }
 </script>
 
 <template>
-  <div class="relative flex h-full w-full flex-col">
+  <div class="media-page relative flex h-full w-full flex-col">
     <WHeader
       v-model:value="searchValue"
+      title="图片"
       @search="() => props.search(searchValue)"
       @show-shelf="
         () => {
@@ -45,14 +50,16 @@ async function onRefresh() {
         }
       "
     />
-    <van-pull-refresh
+    <SearchStatus />
+    <AppPullRefresh
       v-model="isRefreshing"
-      v-remember-scroll
+      v-remember-scroll data-source-scroll
       :head-height="100"
       class="photo-main-container main flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden h-full w-full"
       @refresh="onRefresh"
     >
-      <van-collapse v-model="displayStore.photoCollapse">
+      <van-collapse v-model="displayStore.photoCollapse" class="source-sections" :border="false">
+        <SourceLoading kind="photo" />
         <NoEnabledSourceEmpty v-if="!photoSources.length" type="photo" />
         <div v-for="(item, index) in photoSources" :key="item.item.id">
           <van-collapse-item
@@ -76,21 +83,14 @@ async function onRefresh() {
                 :to-page="(page) => toPage(item, page)"
               />
             </div>
-            <ResponsiveGrid2 min-width="80" max-width="100">
-              <WPhotoCard
+            <MediaGrid kind="photo">
+              <PosterCard
                 v-for="photo in item.list?.list"
                 :key="photo.id"
-                :item="photo"
-                @click="
-                  (item) => {
-                    router.push({
-                      name: 'PhotoDetail',
-                      params: { id: item.id, sourceId: item.sourceId },
-                    });
-                  }
-                "
+                kind="photo"
+                :item="photo" @click="router.push({ name: 'PhotoDetail', params: { id: photo.id, sourceId: photo.sourceId } })"
               />
-            </ResponsiveGrid2>
+            </MediaGrid>
             <div
               v-if="
                 (paginationPosition === 'bottom'
@@ -111,18 +111,9 @@ async function onRefresh() {
         </div>
       </van-collapse>
       <van-back-top bottom="60" right="10">
-        <LiquidGlassContainer
-          :width="40"
-          :height="40"
-          :border-radius="20"
-          glass-tint-color="#000000"
-          :glass-tint-opacity="20"
-          :frost-blur-radius="1"
-        >
-          <van-icon name="arrow-up" />
-        </LiquidGlassContainer>
+        <van-icon name="arrow-up" aria-label="返回顶部" />
       </van-back-top>
-    </van-pull-refresh>
+    </AppPullRefresh>
   </div>
 </template>
 

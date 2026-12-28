@@ -6,7 +6,7 @@ import { sanitizePathName } from '@/utils';
 import { useSongCacheStore } from '../../songCacheStore';
 import { useSongStore } from '../../songStore';
 import { useStore } from '../../store';
-import { getAudioExtFromUrl, invokePlugin, isTaskRunning, TASK_PREFIX } from '../utils';
+import { finishCollection, getAudioExtFromUrl, invokePlugin, isTaskRunning, TASK_PREFIX, uniqueCollectionName } from '../utils';
 
 export async function runMusicPlaylistFetcher(
   playlist: PlaylistInfo,
@@ -16,7 +16,6 @@ export async function runMusicPlaylistFetcher(
     getTasks: () => DownloadTask[];
     addTask: (task: Omit<DownloadTask, 'status' | 'downloadedSize' | 'totalSize' | 'completedChunks' | 'createdAt'>) => Promise<void>;
     runBackgroundTask: (id: string, fn: () => Promise<void>) => void;
-    markTaskError: (id: string, error: string) => Promise<void>;
     loadTasks: () => Promise<void>;
   },
 ) {
@@ -43,9 +42,9 @@ export async function runMusicPlaylistFetcher(
       if (!isTaskRunning(deps.getTasks(), taskId))
         return;
       const page = await fetchPage(p);
-      if (page?.list?.list) {
-        allSongs.push(...page.list.list);
-      }
+      if (!page?.list?.list?.length)
+        throw new Error(`歌单第 ${p} 页加载失败`);
+      allSongs.push(...page.list.list);
     }
 
     const totalCount = allSongs.length;
@@ -63,6 +62,14 @@ export async function runMusicPlaylistFetcher(
     // 并行处理下载
     const limit = pLimit(3);
     const promises = allSongs.map(async (song, index) => {
+      const artists = joinSongArtists(song.artists);
+      const songName = song.name || '未知歌曲';
+      const baseName = sanitizePathName(
+        artists ? `${songName} - ${artists}` : songName,
+        { removeSpaces: false },
+      );
+      const safeTitle = uniqueCollectionName(nameCounters, baseName);
+
       const currentTask = deps.getTasks().find(t => t.id === taskId);
       if (currentTask?.completedChunks.includes(index))
         return;
@@ -71,32 +78,24 @@ export async function runMusicPlaylistFetcher(
         if (!isTaskRunning(deps.getTasks(), taskId))
           return;
         try {
-          const artists = joinSongArtists(song.artists);
-          const songName = song.name || '未知歌曲';
-          const baseName = sanitizePathName(
-            artists ? `${songName} - ${artists}` : songName,
-            { removeSpaces: false },
-          );
-          const count = nameCounters.get(baseName) || 0;
-          const safeTitle
-            = count === 0 ? baseName : `${baseName} (${count})`;
-          nameCounters.set(baseName, count + 1);
-
-          // 检查缓存
-          const cachedData = await songCacheStore.getSongBuffer(song);
-          if (cachedData) {
+          const selected = await songStore.resolveDownloadSong(song);
+          if (!selected || !isTaskRunning(deps.getTasks(), taskId))
+            return;
+          const cacheFile = await songCacheStore.getCachedSongFile(selected);
+          if (cacheFile) {
             await invokePlugin('append_collection_chunk', {
               taskId,
               index,
               title: safeTitle,
-              data: Array.from(cachedData),
+              cacheFile,
             });
             return;
           }
 
           // 获取播放地址并下载
-          const url = await songStore.getSongPlayUrl(song, {
+          const url = await songStore.getSongPlayUrl(selected, {
             silent: true,
+            switchSource: false,
           });
           if (url) {
             await invokePlugin('download_remote_chunk', {
@@ -104,7 +103,7 @@ export async function runMusicPlaylistFetcher(
               index,
               title: safeTitle + getAudioExtFromUrl(url),
               url,
-              headers: song.playHeaders || {},
+              headers: selected.playHeaders || {},
             });
           }
         }
@@ -116,32 +115,16 @@ export async function runMusicPlaylistFetcher(
 
     await Promise.allSettled(promises);
 
-    // 刷新任务列表以确保状态最新
-    await deps.loadTasks();
-
-    const finalTask = deps.getTasks().find(t => t.id === taskId);
-    const completedCount = finalTask?.completedChunks.length || 0;
-
-    if (isTaskRunning(deps.getTasks(), taskId)) {
-      if (completedCount > 0) {
-        await invokePlugin('finalize_collection_download', { taskId });
-      }
-      else {
-        await deps.markTaskError(
-          taskId,
-          `歌单所有歌曲下载失败，请检查网络或源站。`,
-        );
-      }
-    }
+    await finishCollection(taskId, totalCount, deps);
   });
 }
 
 export function getMusicTaskId(song: SongInfo) {
-  return `${TASK_PREFIX.MUSIC}${sanitizePathName(song.id)}`;
+  return `${TASK_PREFIX.MUSIC}${sanitizePathName(song.sourceId)}_${sanitizePathName(song.id)}`;
 }
 
 export function getMusicPlaylistTaskId(playlist: PlaylistInfo) {
-  return `${TASK_PREFIX.MUSIC_PLAYLIST}${sanitizePathName(playlist.id)}`;
+  return `${TASK_PREFIX.MUSIC_PLAYLIST}${sanitizePathName(playlist.sourceId)}_${sanitizePathName(playlist.id)}`;
 }
 
 export function getMusicSavePath(song: SongInfo, playUrl: string) {

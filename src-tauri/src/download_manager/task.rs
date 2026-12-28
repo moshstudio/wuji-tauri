@@ -35,6 +35,8 @@ pub struct DownloadTask {
     pub status: TaskStatus,
     pub total_size: u64,
     pub downloaded_size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_validator: Option<String>,
     pub total_chunks: u32,
     pub completed_chunks: HashSet<u32>,
     pub chunk_progress: std::collections::HashMap<u32, f64>,
@@ -44,6 +46,20 @@ pub struct DownloadTask {
 }
 
 impl DownloadTask {
+    // M3U8 单文件在解析后也有 total_chunks，不能用分片数量决定任务类型。
+    pub fn is_collection(&self) -> bool {
+        match self.extra.get("taskKind").map(String::as_str) {
+            Some("collection") => true,
+            Some("single") => false,
+            _ => match self.category {
+                Category::Book | Category::Comic => true,
+                Category::Video => self.id.starts_with("video_coll_"),
+                Category::Music => self.id.starts_with("music_playlist_"),
+                Category::Image => self.id.starts_with("photo_album_"),
+            },
+        }
+    }
+
     pub fn new(
         id: String,
         source_id: String,
@@ -64,6 +80,7 @@ impl DownloadTask {
             status: TaskStatus::Pending,
             total_size: 0,
             downloaded_size: 0,
+            http_validator: None,
             total_chunks: 0,
             completed_chunks: HashSet::new(),
             chunk_progress: std::collections::HashMap::new(),
@@ -74,5 +91,37 @@ impl DownloadTask {
             headers,
             extra,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_kind_does_not_depend_on_segment_count() {
+        let mut task = DownloadTask::new(
+            "video_1".to_owned(),
+            String::new(),
+            String::new(),
+            "video.m3u8".to_owned(),
+            "episode.ts".into(),
+            Category::Video,
+            Default::default(),
+            Default::default(),
+        );
+        task.total_chunks = 200;
+        assert!(!task.is_collection());
+        task.id = "video_coll_1".into();
+        assert!(task.is_collection());
+        task.extra.insert("taskKind".into(), "single".into());
+        assert!(!task.is_collection());
+        task.extra.clear();
+        task.category = Category::Music;
+        task.id = "music_playlist_1".into();
+        assert!(task.is_collection());
+        task.id = "music_1".into();
+        task.total_chunks = 1;
+        assert!(!task.is_collection());
     }
 }

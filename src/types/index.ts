@@ -1,4 +1,3 @@
-export { SourceType } from '@wuji-tauri/source-extension';
 export type {
   BookSource,
   ComicSource,
@@ -11,3 +10,4 @@ export type {
   SubscribeSource,
   VideoSource,
 } from '@wuji-tauri/source-extension';
+export { SourceType } from '@wuji-tauri/source-extension/enums';

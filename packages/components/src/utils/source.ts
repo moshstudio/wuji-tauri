@@ -6,8 +6,8 @@ export interface SourceTheme {
   emoji: string;
   unit: string;
   color: string;
-  bgColor: string; // Vant 标签背景色 (浅色模式)
-  textColor: string; // Vant 标签文本色 (浅色模式)
+  bgColor: string; // Vant 标签背景色
+  textColor: string; // Vant 标签文本色
   bg: string; // Tailwind 背景类 (支持暗色模式)
   text: string; // Tailwind 文本类 (支持暗色模式)
 }
@@ -19,8 +19,8 @@ const THEME_MAP: Record<string, SourceTheme> = {
     emoji: '🖼️',
     unit: '张',
     color: 'teal',
-    bgColor: '#f0fdfa',
-    textColor: '#0d9488',
+    bgColor: 'var(--media-photo-soft, #f0fdfa)',
+    textColor: 'var(--media-photo, #0d9488)',
     bg: 'bg-teal-50 dark:bg-teal-500/10',
     text: 'text-teal-600 dark:text-teal-400',
   },
@@ -30,8 +30,8 @@ const THEME_MAP: Record<string, SourceTheme> = {
     emoji: '🎵',
     unit: '首',
     color: 'purple',
-    bgColor: '#faf5ff',
-    textColor: '#7e22ce',
+    bgColor: 'var(--media-song-soft, #faf5ff)',
+    textColor: 'var(--media-song, #7e22ce)',
     bg: 'bg-purple-50 dark:bg-purple-500/10',
     text: 'text-purple-600 dark:text-purple-400',
   },
@@ -41,8 +41,8 @@ const THEME_MAP: Record<string, SourceTheme> = {
     emoji: '🎬',
     unit: '个',
     color: 'blue',
-    bgColor: '#eff6ff',
-    textColor: '#1d4ed8',
+    bgColor: 'var(--media-video-soft, #eff6ff)',
+    textColor: 'var(--media-video, #1d4ed8)',
     bg: 'bg-blue-50 dark:bg-blue-500/10',
     text: 'text-blue-600 dark:text-blue-400',
   },
@@ -52,8 +52,8 @@ const THEME_MAP: Record<string, SourceTheme> = {
     emoji: '📖',
     unit: '章节',
     color: 'orange',
-    bgColor: '#fff7ed',
-    textColor: '#c2410c',
+    bgColor: 'var(--media-book-soft, #fff7ed)',
+    textColor: 'var(--media-book, #c2410c)',
     bg: 'bg-orange-50 dark:bg-orange-500/10',
     text: 'text-orange-600 dark:text-orange-400',
   },
@@ -63,8 +63,8 @@ const THEME_MAP: Record<string, SourceTheme> = {
     emoji: '🎨',
     unit: '话',
     color: 'pink',
-    bgColor: '#fdf2f8',
-    textColor: '#be185d',
+    bgColor: 'var(--media-comic-soft, #fdf2f8)',
+    textColor: 'var(--media-comic, #be185d)',
     bg: 'bg-pink-50 dark:bg-pink-500/10',
     text: 'text-pink-600 dark:text-pink-400',
   },
@@ -85,8 +85,8 @@ const THEME_MAP: Record<string, SourceTheme> = {
     emoji: '🏠',
     unit: '项',
     color: 'blue',
-    bgColor: '#eff6ff',
-    textColor: '#1d4ed8',
+    bgColor: 'var(--media-video-soft, #eff6ff)',
+    textColor: 'var(--media-video, #1d4ed8)',
     bg: 'bg-blue-50 dark:bg-blue-500/10',
     text: 'text-blue-600 dark:text-blue-400',
   },

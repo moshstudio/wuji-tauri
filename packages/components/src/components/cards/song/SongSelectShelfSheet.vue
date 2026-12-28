@@ -9,19 +9,18 @@ const props = defineProps<{
   addToShelf: (song: SongInfo, shelf: SongShelf) => void;
 }>();
 
-const show = defineModel<boolean>();
+const show = defineModel<boolean>('show', { required: true });
 
 const actions = computed(() => {
   return props.shelfs.map((item) => {
     const existed = item.playlist.list?.list.some(
-      s => s.id === props.song.id,
+      s => s.id === props.song.id && s.sourceId === props.song.sourceId,
     );
     return {
       name: item.playlist.name,
       subname: existed
         ? '已添加'
         : `共 ${item.playlist.list?.list.length || 0} 首`,
-      color: '#1989fa',
       disabled: existed,
       callback: () => {
         show.value = false;
@@ -35,8 +34,10 @@ const actions = computed(() => {
 <template>
   <VanActionSheet
     v-model:show="show"
+    class="media-sheet"
     :actions="actions"
     title="选择收藏夹"
+    :description="actions.length ? undefined : '请先在音乐收藏中新建歌单'"
     cancel-text="取消"
     teleport="body"
     close-on-click-action

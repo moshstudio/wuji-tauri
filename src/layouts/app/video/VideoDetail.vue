@@ -8,11 +8,9 @@ import type {
 } from '@wuji-tauri/source-extension';
 import type Player from 'xgplayer';
 import { Icon } from '@iconify/vue';
-import { useResizeObserver, useWindowSize } from '@vueuse/core';
-import { castArray } from 'lodash';
-import { computed, ref, useSlots, watch } from 'vue';
+import { computed, nextTick, ref, useSlots, watch } from 'vue';
 import MembershipFeatureWrap from '@/components/badge/MembershipFeatureWrap.vue';
-import ResponsiveGrid2 from '@/components/grid/ResponsiveGrid2.vue';
+import ContentState from '@/components/ContentState.vue';
 import { useDisplayStore } from '@/store';
 import { MembershipFeature } from '@/utils/membershipBadge';
 
@@ -20,6 +18,8 @@ const props = withDefaults(
   defineProps<{
     player?: Player;
     videoItem?: VideoItem;
+    detailState?: 'loading' | 'ready' | 'failed';
+    reload?: () => void;
     videoSource?: VideoSource;
     playingResource?: VideoResource;
     playingEpisode?: VideoEpisode;
@@ -28,7 +28,7 @@ const props = withDefaults(
     preview?: boolean;
     play?: (resource: VideoResource, episode: VideoEpisode) => Promise<void>;
     addToShelf?: (video: VideoItem) => void;
-    onDownload?: (resource: VideoResource, episode: VideoEpisode) => void;
+    onDownload?: (resource: VideoResource) => void;
     onCast?: () => void;
     showSearch?: () => void;
     onPreviewEpisode?: (
@@ -48,276 +48,145 @@ const showPlaylist = defineModel<boolean>('showPlaylist', {
 const slots = useSlots();
 const hasPlayerSlot = computed(() => !!slots.default);
 const displayStore = useDisplayStore();
-const _selectedResource = ref<VideoResource>();
-const selectedResource = computed({
-  get() {
-    if (_selectedResource.value) {
-      return _selectedResource.value;
-    }
-    else {
-      return props.playingResource;
-    }
-  },
-  set(resource: VideoResource | undefined) {
-    _selectedResource.value = resource;
-  },
+const active = ref(0);
+const reversed = ref(false);
+const panel = ref<HTMLElement>();
+const resources = computed(() => props.videoItem?.resources ?? []);
+const selected = computed(() => resources.value[active.value]);
+const episodes = computed(() => {
+  const list = selected.value?.episodes ?? [];
+  return reversed.value ? [...list].reverse() : list;
 });
-watch(
-  () => props.videoItem,
-  () => {
-    selectedResource.value = undefined;
-  },
-);
+const metadata = computed(() => {
+  const item = props.videoItem;
+  const tags = Array.isArray(item?.tags) ? item.tags.join(' / ') : item?.tags;
+  return [item?.releaseDate, item?.country, item?.duration, tags].filter(Boolean).join(' · ');
+});
+const stacked = computed(() => displayStore.isAppView && !displayStore.fullScreenMode);
 
-const { height: windowHeight } = useWindowSize();
-const videoListElement = ref<HTMLElement>();
-const videoListElementHeight = ref(0);
-const activeTab = ref<number | string>(0);
-
-watch(
-  () => props.playingResource?.id,
-  () => {
-    const resources = props.videoItem?.resources;
-    if (!resources?.length) {
-      activeTab.value = 0;
-      return;
-    }
-    const idx = resources.findIndex(r => r.id === props.playingResource?.id);
-    activeTab.value = idx >= 0 ? idx : 0;
-  },
-  { immediate: true },
-);
-
-function onTabChange(name: string | number) {
-  const index = typeof name === 'number' ? name : Number(name);
-  const resource = props.videoItem?.resources?.[index];
-  if (!resource) {
-    return;
-  }
-  selectedResource.value = resource;
-  if (props.preview) {
-    props.onPreviewResource?.(resource);
-  }
+function followResource() {
+  active.value = Math.max(0, resources.value.findIndex(r => r.id === props.playingResource?.id));
 }
+watch([resources, () => props.playingResource?.id], followResource, { immediate: true });
+watch([() => props.videoItem?.id, () => props.videoItem?.sourceId], () => {
+  reversed.value = false;
+  if (panel.value)
+    panel.value.scrollTop = 0;
+});
 
-const tabOffsetTop = computed(() => {
-  if (displayStore.fullScreenMode) {
-    return '50px';
-  }
-  else {
-    return windowHeight.value - videoListElementHeight.value - 50 + 38;
-  }
-});
-useResizeObserver(videoListElement, (entries) => {
-  const entry = entries[0];
-  videoListElementHeight.value = entry.contentRect.height;
-});
+async function locate() {
+  followResource();
+  await nextTick();
+  panel.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' });
+}
+function changeTab(index: number | string) {
+  const resource = resources.value[Number(index)];
+  if (props.preview && resource)
+    props.onPreviewResource?.(resource);
+}
+const longTitles = computed(() => episodes.value.some(episode => (episode.title?.length ?? 0) > 6));
+
+function playEpisode(episode: VideoEpisode) {
+  const resource = selected.value;
+  if (!resource)
+    return;
+  if (props.preview)
+    props.onPreviewEpisode?.(resource, episode);
+  else
+    void props.play?.(resource, episode);
+}
 </script>
 
 <template>
   <div
-    class="xgplayer-container grid h-full w-full overflow-hidden transition-all duration-300"
-    :class="[
-      preview ? 'bg-[var(--van-background-2)]' : 'bg-black',
-      preview
-        ? hasPlayerSlot
-          ? 'grid-rows-[auto_1fr] min-h-0'
-          : 'grid-rows-[1fr]'
-        : displayStore.fullScreenMode
-          ? showPlaylist
-            ? 'grid-cols-[0.65fr_0.35fr]'
-            : 'grid-cols-[1fr_0fr]'
-          : showPlaylist
-            ? 'grid-rows-[0.35fr_0.65fr]'
-            : 'grid-rows-[1fr_0fr]',
-    ]"
+    class="xgplayer-container grid h-full min-h-0 w-full overflow-hidden"
+    :class="preview ? 'bg-[--van-background-2]' : 'bg-black'"
+    :style="preview
+      ? { gridTemplateRows: hasPlayerSlot ? 'auto minmax(0, 1fr)' : 'minmax(0, 1fr)' }
+      : stacked
+        ? { gridTemplateRows: showPlaylist ? 'minmax(0, 35fr) minmax(0, 65fr)' : 'minmax(0, 1fr)' }
+        : { gridTemplateColumns: showPlaylist ? 'minmax(0, 1fr) clamp(min(280px, 45%), 34%, 440px)' : 'minmax(0, 1fr)' }"
   >
     <slot />
-
-    <div
-      v-if="preview || showPlaylist"
-      ref="videoListElement"
-      class="video-list flex h-full w-full cursor-auto flex-col overflow-hidden bg-[var(--van-background-2)] text-[var(--van-text-color)]"
-      :class="
-        preview
-          ? ''
-          : displayStore.fullScreenMode
-            ? 'rounded-l-lg'
-            : 'rounded-t-lg'
-      "
-    >
-      <div
-        v-if="!preview"
-        class="flex h-[38px] flex-shrink-0 items-center justify-end gap-2"
-      >
-        <van-icon
-          :name="inShelf ? 'like' : 'like-o'"
-          :color="inShelf ? 'red' : ''"
-          size="22"
-          class="van-haptics-feedback p-2"
-          @click="
-            () => {
-              if (videoItem) {
-                addToShelf?.(videoItem);
-              }
-            }
-          "
-        />
-        <MembershipFeatureWrap
-          v-if="displayStore.isAndroid"
-          :feature="MembershipFeature.VideoCast"
-          class="van-haptics-feedback cursor-pointer p-2"
-          @click="onCast?.()"
-        >
-          <Icon icon="mdi:cast" width="22" height="22" />
-        </MembershipFeatureWrap>
-        <van-icon
-          name="down"
-          size="22"
-          class="van-haptics-feedback p-2"
-          @click="
-            () => {
-              if (playingResource && playingEpisode) {
-                onDownload?.(playingResource, playingEpisode);
-              }
-            }
-          "
-        />
-        <van-icon
-          name="search"
-          size="22"
-          class="van-haptics-feedback p-2"
-          @click="() => showSearch?.()"
-        />
-        <van-icon
-          name="cross"
-          size="22"
-          class="van-haptics-feedback p-2"
-          @click="() => (showPlaylist = false)"
-        />
+    <aside v-if="preview || showPlaylist" class="video-list media-page flex min-h-0 flex-col overflow-hidden">
+      <div v-if="!preview" class="toolbar van-hairline--bottom">
+        <span class="media-title mr-auto truncate">选集</span>
+        <button :aria-label="inShelf ? '管理收藏' : '收藏'" :aria-pressed="inShelf" @click="videoItem && addToShelf?.(videoItem)">
+          <van-icon :name="inShelf ? 'like' : 'like-o'" :color="inShelf ? 'var(--van-danger-color)' : undefined" />
+        </button>
+        <button v-if="displayStore.isAndroid" aria-label="投屏" @click="onCast?.()">
+          <MembershipFeatureWrap :feature="MembershipFeature.VideoCast">
+            <Icon icon="mdi:cast" width="20" />
+          </MembershipFeatureWrap>
+        </button>
+        <button aria-label="下载当前线路" title="下载当前线路" :disabled="!episodes.length" @click="selected && onDownload?.(selected)">
+          <van-icon name="down" />
+        </button>
+        <button aria-label="搜索剧集" title="搜索剧集" @click="showSearch?.()">
+          <van-icon name="search" />
+        </button>
+        <button aria-label="关闭选集" @click="showPlaylist = false">
+          <van-icon name="cross" />
+        </button>
       </div>
-      <div
-        class="flex h-full w-full flex-grow flex-col justify-start gap-1 overflow-y-auto px-3"
-      >
-        <div
-          class="flex w-full flex-shrink-0 items-center justify-start gap-2 overflow-hidden"
-        >
-          <div class="flex min-w-[100px] flex-col gap-1">
-            <h2 class="font-bold">
-              {{ videoItem?.title }}
-            </h2>
-            <div class="flex gap-1 overflow-x-auto">
-              <van-tag
-                v-for="tag in castArray(videoItem?.tags)"
-                :key="tag"
-                plain
-                color="rgba(100,100,100,0.3)"
-                text-color="var(--van-text-color-2)"
-                class="flex-shrink-0"
-              >
-                {{ tag }}
-              </van-tag>
-            </div>
-            <div class="flex gap-1 overflow-x-auto">
-              <van-tag
-                v-if="videoItem?.releaseDate"
-                color="rgba(100,100,100,0.3)"
-                text-color="var(--van-text-color-2)"
-              >
-                {{ videoItem?.releaseDate }}
-              </van-tag>
-              <van-tag
-                v-if="videoItem?.country"
-                color="rgba(100,100,100,0.3)"
-                text-color="var(--van-text-color-2)"
-              >
-                {{ videoItem?.country }}
-              </van-tag>
-              <van-tag
-                v-if="videoItem?.duration"
-                color="rgba(100,100,100,0.3)"
-                text-color="var(--van-text-color-2)"
-              >
-                {{ videoItem?.duration }}
-              </van-tag>
-            </div>
-            <div
-              v-if="videoItem?.director"
-              class="min-w-0 truncate text-xs text-[var(--van-text-color-2)]"
-            >
-              导演: {{ videoItem?.director }}
+      <div ref="panel" class="min-h-0 flex-1 overflow-y-auto px-[--media-gutter] pb-4">
+        <div class="flex flex-col gap-1.5 py-4 text-[13px] leading-5 text-[--van-text-color-2]">
+          <h2 class="media-page-title line-clamp-2 break-all text-[--van-text-color]">
+            {{ videoItem?.title }}
+          </h2>
+          <p v-if="metadata" class="truncate" :title="metadata">
+            {{ metadata }}
+          </p>
+          <p v-if="videoItem?.director" class="truncate">
+            导演 {{ videoItem.director }}
+          </p>
+          <van-text-ellipsis v-if="videoItem?.intro" :key="videoItem.intro" rows="2" :content="videoItem.intro" expand-text="展开" collapse-text="收起" />
+        </div>
+        <ContentState v-if="detailState === 'loading'" loading title="正在获取播放线路" />
+        <ContentState v-else-if="detailState === 'failed'" error title="详情加载失败" action="重试" @action="reload?.()" />
+        <template v-else-if="resources.length">
+          <div class="sticky top-0 z-[1] bg-[--van-background-2] pb-1">
+            <van-tabs v-model:active="active" shrink :ellipsis="false" @change="changeTab">
+              <van-tab v-for="(resource, index) in resources" :key="resource.id" :name="index" :title="resource.title || `线路 ${index + 1}`" />
+            </van-tabs>
+            <div class="flex items-center gap-1 text-sm text-[--van-text-color-2]">
+              <span class="media-count mr-auto shrink-0">{{ episodes.length }} 集</span>
+              <button v-if="playingEpisode && !preview" class="min-w-0 truncate p-2 text-[--van-primary-color]" title="定位当前播放" @click="locate">
+                <van-icon name="location-o" /> 正在播放 {{ playingEpisode.title }}
+              </button>
+              <button v-if="episodes.length > 1" class="media-tool" @click="reversed = !reversed">
+                <van-icon :name="reversed ? 'descending' : 'ascending'" /> {{ reversed ? '倒序' : '正序' }}
+              </button>
             </div>
           </div>
-        </div>
-        <div
-          v-if="videoItem?.intro"
-          class="line-clamp-3 flex-shrink-0 text-xs text-[var(--van-text-color-2)]"
-        >
-          介绍: {{ videoItem?.intro }}
-        </div>
-        <van-tabs
-          v-model:active="activeTab"
-          swipe-threshold="3"
-          sticky
-          :offset-top="preview ? 0 : tabOffsetTop"
-          @change="onTabChange"
-        >
-          <van-tab
-            v-for="(resource, index) in videoItem?.resources"
-            :key="resource.id + index"
-            :name="index"
-          >
-            <template #title>
-              <div
-                class="p-2"
-                :class="
-                  index === activeTab || resource.id === selectedResource?.id
-                    ? 'text-blue-500'
-                    : ''
-                "
-              >
-                {{ resource.title }}
-              </div>
-            </template>
-            <ResponsiveGrid2
-              min-width="40"
-              class="episode-show-list flex w-full flex-col overflow-y-auto overflow-x-hidden"
+          <div v-if="episodes.length" class="episodes" :class="{ named: longTitles }">
+            <button
+              v-for="episode in episodes" :key="episode.id" class="truncate"
+              :aria-current="selected?.id === playingResource?.id && episode.id === playingEpisode?.id ? 'true' : undefined"
+              :title="episode.title" @click="playEpisode(episode)"
             >
-              <van-button
-                v-for="(episode, episodeIndex) in resource?.episodes"
-                :key="`${resource.id}${episode.id}${episodeIndex}`"
-                class="flex-shrink-0"
-                size="small"
-                :type="
-                  resource.id === playingResource?.id
-                    && episode.id === playingEpisode?.id
-                    ? 'success'
-                    : 'default'
-                "
-                :class="
-                  resource.id === playingResource?.id
-                    && episode.id === playingEpisode?.id
-                    ? 'video-playing-episode'
-                    : ''
-                "
-                @click="
-                  () => {
-                    if (preview) {
-                      onPreviewEpisode?.(resource, episode);
-                      return;
-                    }
-                    play?.(resource, episode);
-                  }
-                "
-              >
-                {{ episode.title }}
-              </van-button>
-            </ResponsiveGrid2>
-          </van-tab>
-        </van-tabs>
+              {{ episode.title }}
+            </button>
+          </div>
+          <ContentState v-else title="这条线路暂无剧集" icon="video-o" />
+        </template>
+        <ContentState v-else-if="videoItem" title="暂无播放线路" icon="video-o" />
+        <ContentState v-else loading title="正在加载详情" />
       </div>
-    </div>
+    </aside>
   </div>
 </template>
 
-<style scoped lang="less"></style>
+<style scoped>
+.video-list { background: var(--van-background-2); cursor: auto; }
+.toolbar { display: flex; align-items: center; flex: none; padding: 8px 8px 8px 16px; }
+.toolbar button { display:grid; place-items:center; flex:none; width:var(--media-control-height); height:var(--media-control-height); font-size:20px; }
+.toolbar button:disabled { opacity:.4; }
+.video-list :deep(.van-tabs__nav--line) { padding-inline: 0; }
+.episodes { display:grid; grid-template-columns:repeat(auto-fill, minmax(72px, 1fr)); gap:10px; }
+.episodes.named { grid-template-columns: 1fr; gap: 0; }
+.episodes.named button { min-width: 0; height: auto; min-height: var(--media-row-height); font-size: var(--media-row-size); padding: 10px 8px; text-align: left; white-space: normal; overflow-wrap: anywhere; border-radius: 0; border-bottom: 1px solid var(--van-border-color); }
+.episodes.named button:where(:not([aria-current], :active)) { background: transparent; }
+.episodes button { height:40px; padding:0 6px; border-radius:var(--media-cover-radius); background:var(--media-field); font-size:14px; scroll-margin-top:90px; }
+.episodes button[aria-current] { color:white; background:var(--media-solid); font-weight:600; }
+</style>

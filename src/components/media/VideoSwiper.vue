@@ -51,8 +51,8 @@ async function onSlideChange(swiper: SwiperType) {
     <SwiperSlide>
       <div class="flex h-full w-full items-center justify-center bg-black">
         <div v-if="prevEpisode" class="px-4 text-center">
-          <van-icon name="arrow-up" size="40" color="#666" />
-          <div class="mt-2 text-sm text-gray-500">
+          <van-icon name="arrow-up" size="40" color="#cbd5e1" />
+          <div class="mt-2 text-sm text-slate-300">
             上一集
           </div>
           <div class="mt-1 text-base text-white">
@@ -60,7 +60,7 @@ async function onSlideChange(swiper: SwiperType) {
           </div>
         </div>
         <div v-else class="text-center">
-          <div class="text-sm text-gray-500">
+          <div class="text-sm text-slate-300">
             已经是第一集了
           </div>
         </div>
@@ -74,8 +74,8 @@ async function onSlideChange(swiper: SwiperType) {
     <SwiperSlide>
       <div class="flex h-full w-full items-center justify-center bg-black">
         <div v-if="nextEpisode" class="px-4 text-center">
-          <van-icon name="arrow-down" size="40" color="#666" />
-          <div class="mt-2 text-sm text-gray-500">
+          <van-icon name="arrow-down" size="40" color="#cbd5e1" />
+          <div class="mt-2 text-sm text-slate-300">
             下一集
           </div>
           <div class="mt-1 text-base text-white">
@@ -83,7 +83,7 @@ async function onSlideChange(swiper: SwiperType) {
           </div>
         </div>
         <div v-else class="text-center">
-          <div class="text-sm text-gray-500">
+          <div class="text-sm text-slate-300">
             没有下一集了
           </div>
         </div>

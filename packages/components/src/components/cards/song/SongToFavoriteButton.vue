@@ -14,22 +14,11 @@ withDefaults(
 </script>
 
 <template>
-  <div class="van-haptics-feedback">
-    <van-icon
-      v-if="inLikeShelf"
-      class="text-red-600"
-      name="like"
-      :size="size"
-      @click="() => removeFromLikeShelf(song)"
-    />
-    <van-icon
-      v-else
-      class="text-[--van-text-color]"
-      name="like-o"
-      :size="size"
-      @click="() => addToLikeShelf(song)"
-    />
-  </div>
+  <button
+    type="button" class="van-haptics-feedback grid place-items-center"
+    :aria-label="inLikeShelf ? '取消喜欢' : '喜欢'" :aria-pressed="inLikeShelf"
+    @click.stop="inLikeShelf ? removeFromLikeShelf(song) : addToLikeShelf(song)" @dblclick.stop
+  >
+    <van-icon :name="inLikeShelf ? 'like' : 'like-o'" :color="inLikeShelf ? 'var(--van-danger-color)' : undefined" :size="size" />
+  </button>
 </template>
-
-<style scoped lang="less"></style>

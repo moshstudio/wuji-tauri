@@ -10,19 +10,24 @@ const password = defineModel<string>('password', { required: true });
 
 <template>
   <div
-    class="relative flex h-full flex-col overflow-hidden bg-[var(--van-background-color)]"
+    class="media-page relative flex h-full flex-col overflow-y-auto"
   >
     <MNavBar title="会员领取" />
-    <div class="flex-1 p-4">
-      <van-form @submit="() => onGet(username, password)">
-        <van-cell-group inset>
+    <div class="mx-auto w-full max-w-lg flex-1 px-[--media-gutter] py-8">
+      <h1 class="media-page-title mb-2">
+        领取无极 VIP 试用
+      </h1>
+      <p class="mb-5 text-sm text-[--van-text-color-2]">
+        使用太极账号领取，每人限领一次。
+      </p>
+      <van-form class="media-options" @submit="() => onGet(username, password)">
+        <van-cell-group class="overflow-hidden">
           <van-field
             v-model="username"
             name="username"
             label="太极邮箱"
-            placeholder="请输入用户名"
+            placeholder="请输入太极邮箱"
             :rules="[{ required: true, message: '请填写太极邮箱' }]"
-            class="mb-3"
           />
           <van-field
             v-model="password"
@@ -33,21 +38,16 @@ const password = defineModel<string>('password', { required: true });
             :rules="[{ required: true, message: '请填写太极密码' }]"
           />
         </van-cell-group>
-        <div class="mt-6 px-4">
+        <div class="mt-1">
           <van-button
-            round
             block
             type="primary"
             native-type="submit"
-            class="shadow-md"
           >
             领取
           </van-button>
         </div>
       </van-form>
-    </div>
-    <div class="px-4 pb-6 text-center text-xs text-gray-500">
-      太极用户免费领取无极VIP会员试用，一名用户仅限一次
     </div>
   </div>
 </template>

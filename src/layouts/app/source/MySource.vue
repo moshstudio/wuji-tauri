@@ -2,7 +2,8 @@
 import type { MarketSource } from '@wuji-tauri/source-extension';
 import type { TagProps } from 'vant';
 import { MyMarketSourceCard } from '@wuji-tauri/components';
-import ResponsiveGrid2 from '@/components/grid/ResponsiveGrid2.vue';
+import AppPullRefresh from '@/components/AppPullRefresh.vue';
+import ContentState from '@/components/ContentState.vue';
 import MNavBar from '@/components/header/MNavBar.vue';
 
 defineProps<{
@@ -19,19 +20,15 @@ const isFreshing = defineModel<boolean>('isFreshing');
 </script>
 
 <template>
-  <div class="relative flex h-full w-full flex-col">
-    <MNavBar title="我创建的订阅源" />
-    <van-pull-refresh
+  <div class="media-page relative flex h-full w-full flex-col">
+    <MNavBar title="我创建的订阅源" right-text="创建" :click-right="createSource" />
+    <AppPullRefresh
       v-model="isFreshing"
-      class="flex w-full flex-grow flex-col overflow-y-auto bg-[--van-background-2] p-2"
+      class="flex w-full flex-grow flex-col overflow-y-auto bg-[--van-background-2] px-[--media-gutter]"
       @refresh="refresh"
     >
-      <div class="flex w-full items-center justify-start gap-2 pl-2">
-        <van-button size="small" type="primary" @click="createSource">
-          创建订阅源
-        </van-button>
-      </div>
-      <ResponsiveGrid2>
+      <ContentState v-if="sources && !sources.length" icon="apps-o" title="还没有创建订阅源" action="创建订阅源" @action="createSource" />
+      <div v-else class="my-sources">
         <MyMarketSourceCard
           v-for="source in sources"
           :key="source._id"
@@ -41,9 +38,17 @@ const isFreshing = defineModel<boolean>('isFreshing');
           :permission-style="permissionStyle"
           :show-more-options="showMoreOptions"
         />
-      </ResponsiveGrid2>
-    </van-pull-refresh>
+      </div>
+    </AppPullRefresh>
   </div>
 </template>
 
-<style scoped lang="less"></style>
+<style scoped>
+.my-sources {
+  max-width: 1080px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  column-gap: 36px;
+}
+</style>

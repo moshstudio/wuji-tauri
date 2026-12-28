@@ -3,27 +3,26 @@ import type {
   ComicItem,
   ComicShelf,
 } from '@wuji-tauri/source-extension';
-
 import type { ComicHistory } from '@/types/comic';
 
-import { debounceFilter, useStorage, useStorageAsync } from '@vueuse/core';
+import { defaultShelfMeta } from '@wuji-tauri/sync';
+
 import _ from 'lodash';
 import { nanoid } from 'nanoid';
-
 import { defineStore } from 'pinia';
 
 import { showToast } from 'vant';
-import { ref } from 'vue';
+
 import { SyncTypes } from '@/types/sync';
 import { syncHistoryDiff } from '@/utils/historySync';
+import { mediaKey, sameMedia, syncKey } from '@/utils/shelfIdentity';
+import { useAccountData } from './accountData';
 import { enqueueOp } from './cloudSyncOps';
-import { useStore } from './store';
+import { useSettingStore } from './settingStore';
 import { createKVStore } from './utils';
 
 function stripComicForSync(comic: ComicItem) {
-  const clone = _.cloneDeep(comic);
-  clone.chapters = undefined;
-  return clone;
+  return _.cloneDeep({ ...comic, chapters: undefined });
 }
 
 export const useComicShelfStore = defineStore('comicShelfStore', () => {
@@ -34,35 +33,22 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
   const historyStorage = historyKVStorage.storage;
 
   // 漫画书架⬇️
-  const comicShelf = useStorageAsync<ComicShelf[]>(
+  const comicShelf = useAccountData<ComicShelf[]>(
+    SyncTypes.ComicShelf,
     'comicShelf',
-    [
-      {
-        id: nanoid(),
-        name: '默认书架',
-        comics: [],
-        createTime: Date.now(),
-      },
-    ],
+    [{ ...defaultShelfMeta('comics'), comics: [] }],
     storage,
-    {
-      eventFilter: debounceFilter(500),
-    },
+    500,
   );
 
-  const tabIndex = useStorage<number>('comicShelfTabIndex', 0);
-
   // 阅读历史
-  const comicHistory = useStorageAsync<Array<ComicHistory>>(
+  const comicHistory = useAccountData<Array<ComicHistory>>(
+    SyncTypes.ComicHistory,
     'comicHistory',
     [],
     historyStorage,
-    {
-      eventFilter: debounceFilter(1000),
-    },
+    1000,
   );
-
-  const comicChapterRefreshing = ref(false);
 
   const createComicShelf = (name: string) => {
     if (comicShelf.value.some(item => item.name === name)) {
@@ -100,44 +86,20 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
     });
     return true;
   };
-  const isComicInShelf = (
-    comic: ComicItem | string,
-    shelfId?: string,
-  ): boolean => {
-    let id: string;
-    if (typeof comic === 'string') {
-      id = comic;
-    }
-    else {
-      id = comic.id;
-    }
-    if (shelfId) {
-      return !!comicShelf.value
-        .find(shelf => shelf.id === shelfId)
-        ?.comics
-        .find(b => b.comic.id === id);
-    }
-    else {
-      for (const shelf of comicShelf.value) {
-        const find = shelf.comics.find(b => b.comic.id === id);
-        if (find) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
+  const isComicInShelf = (comic: ComicItem, shelfId?: string) =>
+    comicShelf.value.some(shelf => (!shelfId || shelf.id === shelfId)
+      && shelf.comics.some(entry => sameMedia(entry.comic, comic)));
 
-  const isComicInHistory = (comic: ComicItem | string): boolean => {
-    let id: string;
-    if (typeof comic === 'string') {
-      id = comic;
-    }
-    else {
-      id = comic.id;
-    }
-    return !!comicHistory.value.find(item => item.comic.id === id);
-  };
+  function findSavedComic(sourceId: string, id: string) {
+    const work = { sourceId, id };
+    return comicShelf.value.flatMap(group => group.comics).find(entry => sameMedia(entry.comic, work))
+      ?? comicHistory.value.find(entry => sameMedia(entry.comic, work));
+  }
+
+  const isComicInHistory = (comic: ComicItem | string): boolean =>
+    comicHistory.value.some(item => typeof comic === 'string'
+      ? item.comic.id === comic
+      : sameMedia(item.comic, comic));
 
   const addToComicSelf = (comicItem: ComicItem, shelfId?: string): boolean => {
     if (!comicShelf.value.length) {
@@ -151,12 +113,13 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
       showToast('书架不存在');
       return false;
     }
-    if (shelf.comics.find(item => item.comic.id === comicItem.id)) {
+    if (shelf.comics.find(item => sameMedia(item.comic, comicItem))) {
       showToast('书架中已存在此书');
       return false;
     }
     const createTime = Date.now();
     shelf.comics.push({
+      _sourceScoped: true,
       comic: _.cloneDeep(comicItem),
       createTime,
     });
@@ -164,9 +127,10 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
     enqueueOp({
       type: SyncTypes.ComicShelf,
       op: 'upsertItem',
-      entityId: comicItem.id,
+      entityId: mediaKey(comicItem),
       parentId: shelf.id,
       payload: {
+        _sourceScoped: true,
         comic: stripComicForSync(comicItem),
         createTime,
       },
@@ -186,11 +150,13 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
       showToast('书架不存在');
       return;
     }
-    _.remove(shelf.comics, item => item.comic.id === comicItem.id);
+    const [removed] = _.remove(shelf.comics, item => sameMedia(item.comic, comicItem));
+    if (!removed)
+      return;
     enqueueOp({
       type: SyncTypes.ComicShelf,
       op: 'removeItem',
-      entityId: comicItem.id,
+      entityId: syncKey(removed, comicItem),
       parentId: shelfId,
       clientUpdatedAt: Date.now(),
     });
@@ -199,16 +165,18 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
     comicItem: ComicItem,
     chapter?: ComicChapter,
   ) => {
+    if (!useSettingStore().recordHistory)
+      return;
     const previous = comicHistory.value.slice();
     const comic = comicHistory.value.find(
-      item => item.comic.id === comicItem.id,
+      item => sameMedia(item.comic, comicItem),
     );
     if (comic) {
       comic.lastReadTime = Date.now();
       if (!chapter) {
         comic.lastReadChapter = undefined;
       }
-      else if (comic.comic.chapters?.find(item => item.id === chapter.id)) {
+      else if (!comic.comic.chapters?.length || comic.comic.chapters.some(item => item.id === chapter.id)) {
         comic.lastReadChapter = chapter;
       }
       comicHistory.value = [...comicHistory.value].sort(
@@ -219,6 +187,7 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
       comicHistory.value = [
         {
           comic: comicItem,
+          _sourceScoped: true,
           lastReadChapter: chapter,
           lastReadTime: Date.now(),
         },
@@ -231,7 +200,7 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
       SyncTypes.ComicHistory,
       previous,
       comicHistory.value,
-      comicItem.id,
+      comicItem,
     );
   };
 
@@ -241,16 +210,17 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
     const now = Date.now();
     for (const shelf of comicShelf.value) {
       for (const comic of shelf.comics) {
-        if (comic.comic.id === comicItem.id) {
-          if (comic.comic.chapters?.find(item => item.id === chapter.id)) {
+        if (sameMedia(comic.comic, comicItem)) {
+          if (!comic.comic.chapters?.length || comic.comic.chapters.some(item => item.id === chapter.id)) {
             comic.lastReadChapter = chapter;
             comic.lastReadTime = now;
             enqueueOp({
               type: SyncTypes.ComicShelf,
               op: 'updateProgress',
-              entityId: comicItem.id,
+              entityId: syncKey(comic, comicItem),
               parentId: shelf.id,
               payload: {
+                _sourceScoped: comic._sourceScoped,
                 comic: stripComicForSync(comic.comic),
                 lastReadChapter: chapter,
                 lastReadTime: now,
@@ -265,57 +235,37 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
     updateComicHistoryInfo(comicItem, chapter);
   };
 
-  const clearComicHistory = () => {
+  const clearComicHistory = (id?: string, sourceId?: string) => {
     const previous = comicHistory.value.slice();
-    comicHistory.value = [];
-    syncHistoryDiff(SyncTypes.ComicHistory, previous, []);
+    comicHistory.value = id ? previous.filter(item => item.comic.id !== id || (sourceId != null && item.comic.sourceId !== sourceId)) : [];
+    syncHistoryDiff(SyncTypes.ComicHistory, previous, comicHistory.value);
   };
 
   const deleteComicFromShelf = (comicItem: ComicItem, shelfId: string) => {
     const shelf = comicShelf.value.find(item => item.id === shelfId);
     if (!shelf)
       return;
-    _.remove(shelf.comics, item => item.comic.id === comicItem.id);
+    const [removed] = _.remove(shelf.comics, item => sameMedia(item.comic, comicItem));
+    if (!removed)
+      return;
     enqueueOp({
       type: SyncTypes.ComicShelf,
       op: 'removeItem',
-      entityId: comicItem.id,
+      entityId: syncKey(removed, comicItem),
       parentId: shelfId,
       clientUpdatedAt: Date.now(),
     });
   };
-  const comicRefreshChapters = async () => {
-    if (comicChapterRefreshing.value)
-      return;
-    comicChapterRefreshing.value = true;
-    const store = useStore();
-    await Promise.all(
-      comicShelf.value.map(async (shelf) => {
-        await Promise.all(
-          shelf.comics.map(async (comic) => {
-            const source = store.getComicSource(comic.comic.sourceId);
-            if (source) {
-              const detail = await store.comicDetail(source, comic.comic);
-              if (detail) {
-                comic.comic = detail;
-              }
-            }
-          }),
-        );
-      }),
-    );
-    comicChapterRefreshing.value = false;
-    showToast('刷新章节完成');
-  };
   const syncData = () => {
-    const clone = _.cloneDeep(comicShelf.value);
-    clone.forEach((shelf) => {
-      shelf.comics.forEach((comic) => {
-        comic.comic.chapters = undefined;
-      });
-    });
-    return clone;
+    return _.cloneDeep(comicShelf.value.map(shelf => ({
+      ...shelf,
+      comics: shelf.comics.map(entry => ({
+        ...entry,
+        comic: { ...entry.comic, chapters: undefined },
+      })),
+    })));
   };
+
   const loadSyncData = async (data: ComicShelf[]) => {
     comicShelf.value = data;
   };
@@ -336,27 +286,18 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
     return storage.loaded && historyStorage.loaded;
   };
   const clear = async () => {
-    comicShelf.value = [
-      {
-        id: nanoid(),
-        name: '默认书架',
-        comics: [],
-        createTime: Date.now(),
-      },
-    ];
+    comicShelf.value = [{ ...defaultShelfMeta('comics'), comics: [] }];
     clearComicHistory();
-    await storage.clear();
   };
 
   return {
     storage,
     comicShelf,
     comicHistory,
-    comicChapterRefreshing,
-    tabIndex,
     createComicShelf,
     removeComicShelf,
     isComicInShelf,
+    findSavedComic,
     isComicInHistory,
     addToComicSelf,
     removeComicFromShelf,
@@ -364,7 +305,6 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
     updateComicHistoryInfo,
     clearComicHistory,
     deleteComicFromShelf,
-    comicRefreshChapters,
     syncData,
     loadSyncData,
     loadHistorySync,

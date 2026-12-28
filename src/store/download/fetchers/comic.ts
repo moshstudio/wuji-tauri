@@ -3,7 +3,8 @@ import type { DownloadTask } from '../types';
 import pLimit from 'p-limit';
 import { sanitizePathName } from '@/utils';
 import { useStore } from '../../store';
-import { invokePlugin, isTaskRunning, TASK_PREFIX } from '../utils';
+import { resolveChapters } from '../selection';
+import { finishCollection, invokePlugin, isTaskRunning, uniqueCollectionName } from '../utils';
 
 export async function runComicFetcher(
   comic: ComicItem,
@@ -13,7 +14,6 @@ export async function runComicFetcher(
     getTasks: () => DownloadTask[];
     addTask: (task: any) => Promise<void>;
     runBackgroundTask: (id: string, fn: () => Promise<void>) => void;
-    markTaskError: (id: string, error: string) => Promise<void>;
     loadTasks: () => Promise<void>;
   },
 ) {
@@ -25,7 +25,8 @@ export async function runComicFetcher(
         comic.chapters = detail.chapters;
     }
 
-    const chapters = comic.chapters || [];
+    const saved = deps.getTasks().find(t => t.id === taskId)?.extra?.chapters;
+    const chapters = resolveChapters(comic.chapters || [], saved);
     const totalChunks = chapters.length;
 
     // 同步总章节数
@@ -43,9 +44,14 @@ export async function runComicFetcher(
     const chapterLimit = pLimit(3); // 最多 3 个章节同时解析+下载
     const downloadLimit = pLimit(10); // 全局并发下载连接
 
+    const names = new Map<string, number>();
+    const chapterNames = chapters.map((chapter, i) => uniqueCollectionName(
+      names,
+      sanitizePathName(chapter?.title || `第 ${i + 1} 话`, { removeSpaces: false }),
+    ));
     const chapterTasks = chapters.map((chapter, i) =>
       chapterLimit(async () => {
-        if (!isTaskRunning(deps.getTasks(), taskId))
+        if (!chapter || !isTaskRunning(deps.getTasks(), taskId))
           return;
 
         // 检查该章节是否已完成
@@ -63,15 +69,10 @@ export async function runComicFetcher(
           const res = await store.comicRead(source, comic, chapter);
           if (!res?.photos || res.photos.length === 0) {
             console.warn(`[Download] 章节解析无图片: ${chapter.title}`);
-            // 虽然没图，但也标记个完成，防止卡住
-            await invokePlugin('mark_chunk_completed', { taskId, index: i });
             return;
           }
 
-          const safeChapterTitle = sanitizePathName(
-            chapter.title || `第 ${i + 1} 话`,
-            { removeSpaces: false },
-          );
+          const safeChapterTitle = chapterNames[i];
 
           // B. 开始下载章节内的所有图片
           const photoPromises = res.photos.map((url, j) =>
@@ -100,9 +101,11 @@ export async function runComicFetcher(
             console.error(
               `[Download] 章节 ${safeChapterTitle} 部分图片下载失败`,
             );
-            // 如果只是部分失败，我们依然尝试打包，但不标记章节完成
+            return;
           }
 
+          if (!isTaskRunning(deps.getTasks(), taskId))
+            return;
           // C. 执行章节打包操作
           try {
             console.log(
@@ -111,15 +114,10 @@ export async function runComicFetcher(
             await invokePlugin('package_to_cbz', {
               taskId,
               subdirName: safeChapterTitle,
+              expectedPages: res.photos.length,
             });
 
-            if (allSuccess) {
-              // D. 只有完全成功的章节才标记为已完成
-              await invokePlugin('mark_chunk_completed', {
-                taskId,
-                index: i,
-              });
-            }
+            await invokePlugin('mark_chunk_completed', { taskId, index: i });
           }
           catch (packErr) {
             console.error(
@@ -136,36 +134,6 @@ export async function runComicFetcher(
 
     await Promise.all(chapterTasks);
 
-    // 刷新任务列表以确保状态最新
-    await deps.loadTasks();
-
-    // 获取最新任务状态
-    const currentTaskFinal = deps.getTasks().find(t => t.id === taskId);
-    const completedChunksCount
-      = currentTaskFinal?.completedChunks.filter(idx => idx < 1_000_000).length
-        || 0;
-
-    if (isTaskRunning(deps.getTasks(), taskId)) {
-      if (completedChunksCount > 0) {
-        await invokePlugin('finalize_collection_download', { taskId });
-      }
-      else {
-        await deps.markTaskError(
-          taskId,
-          `所有章节处理失败，请重试。`,
-        );
-      }
-    }
-  });
-}
-
-export function getComicTaskId(comic: ComicItem) {
-  const comicId = sanitizePathName(comic.id, { removeSpaces: true });
-  return `${TASK_PREFIX.COMIC}${comicId}`;
-}
-
-export function getComicSavePath(comic: ComicItem) {
-  return sanitizePathName(comic.title || `comic_${comic.id}`, {
-    removeSpaces: false,
+    await finishCollection(taskId, totalChunks, deps);
   });
 }

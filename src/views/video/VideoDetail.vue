@@ -1,17 +1,20 @@
 <script setup lang="ts">
+import type { VideoResource } from '@wuji-tauri/source-extension';
 import { storeToRefs } from 'pinia';
 import { showConfirmDialog, showToast } from 'vant';
-import { computed, ref, toRefs, watch } from 'vue';
+import { computed, onDeactivated, ref, toRefs, watch } from 'vue';
+import EpisodeDownloadSheet from '@/components/download/EpisodeDownloadSheet.vue';
 import CastDeviceSheet from '@/components/media/CastDeviceSheet.vue';
 import CastFloatingBubble from '@/components/media/CastFloatingBubble.vue';
 import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
+import { useAndroidOverlayBack } from '@/composables/useAndroidOverlayBack';
 import { useStatusBar } from '@/hooks/useStatusBar';
 import {
   useDisplayStore,
   useDownloadStore,
-  useVideoShelfStore,
 } from '@/store';
 import { activeCastDevice } from '@/utils/cast';
+import { episodeAlternatives } from '@/utils/videoEpisode';
 import VideoDetailPlatform from '@/views/video/components/VideoDetailPlatform.vue';
 import { usePlaybackStateMachine } from '@/views/video/composables/usePlaybackStateMachine';
 import { useVideoCast } from '@/views/video/composables/useVideoCast';
@@ -31,7 +34,6 @@ const playbackKey = computed(() => `${sourceId.value}-${videoId.value}`);
 
 const downloadStore = useDownloadStore();
 const displayStore = useDisplayStore();
-const shelfStore = useVideoShelfStore();
 const { showVideoPlaylist: showPlaylist } = storeToRefs(displayStore);
 
 const videoElement = ref<HTMLElement>();
@@ -56,6 +58,9 @@ const player = useXgVideoPlayer({
       if (action) {
         void machine.retry(action);
       }
+      else if (machine.resolvedSrc.value?.url) {
+        offerAlternatives();
+      }
     },
     onEnded: () => episodeNav.playNext(),
     onRetryClick: () => void machine.retry({ type: 'refetch-url' }),
@@ -69,9 +74,7 @@ episodeNav = useVideoEpisodeNav({
   videoItem: machine.videoItem,
   playingResource: machine.playingResource,
   playingEpisode: machine.playingEpisode,
-  videoPlayer: player.videoPlayer,
   play: (resource, episode) => machine.playEpisode(resource, episode),
-  shelfStore,
 });
 
 // ─── 4. 投屏 ───
@@ -159,8 +162,56 @@ function openSearchDialog() {
   showSearchDialog.value = true;
 }
 
-async function onDownload() {
-  const targetResource = machine.playingResource.value || machine.videoItem.value?.resources?.[0];
+const showAlternatives = ref(false);
+const resumeAt = ref(0);
+const alternateLines = computed(() => episodeAlternatives(
+  machine.videoItem.value?.resources,
+  machine.playingResource.value,
+  machine.playingEpisode.value,
+));
+const resumeText = computed(() => {
+  if (!resumeAt.value)
+    return '选择其他线路播放同名剧集';
+  const seconds = Math.floor(resumeAt.value);
+  return `从 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} 继续播放同名剧集`;
+});
+
+function offerAlternatives() {
+  if (machine.resolvedSrc.value?.isLive || activeCastDevice.value || !alternateLines.value.length)
+    return;
+  resumeAt.value = machine.playingEpisode.value?.lastWatchPosition || 0;
+  showAlternatives.value = true;
+}
+watch(machine.state, (state) => {
+  if (state === 'error')
+    offerAlternatives();
+  else
+    showAlternatives.value = false;
+});
+onDeactivated(() => {
+  showAlternatives.value = false;
+});
+useAndroidOverlayBack(showAlternatives);
+
+async function switchLine(index: number) {
+  const alternative = alternateLines.value[index];
+  showAlternatives.value = false;
+  if (!alternative)
+    return;
+  if (resumeAt.value > 0)
+    alternative.episode.lastWatchPosition = resumeAt.value;
+  await machine.playEpisode(alternative.resource, alternative.episode);
+}
+
+const downloadResource = ref<VideoResource>();
+const showDownload = ref(false);
+const adding = ref(false);
+watch(playbackKey, () => {
+  showDownload.value = false;
+  downloadResource.value = undefined;
+});
+
+async function onDownload(targetResource: VideoResource) {
   if (!targetResource || !machine.videoItem.value || !machine.videoSource.value) {
     showToast('无法获取资源信息');
     return;
@@ -173,11 +224,34 @@ async function onDownload() {
     });
     return;
   }
-  await downloadStore.startVideoCollectionDownload(
-    machine.videoItem.value,
-    machine.videoSource.value,
-    targetResource,
-  );
+  if (!targetResource.episodes?.length) {
+    showToast('当前线路没有可下载的剧集');
+    return;
+  }
+  downloadResource.value = targetResource;
+  showDownload.value = true;
+}
+
+async function downloadSelected(ids: string[]) {
+  if (adding.value || !machine.videoItem.value || !machine.videoSource.value || !downloadResource.value)
+    return;
+  adding.value = true;
+  try {
+    const added = await downloadStore.startVideoCollectionDownload(
+      machine.videoItem.value,
+      machine.videoSource.value,
+      downloadResource.value,
+      ids,
+    );
+    if (added)
+      showDownload.value = false;
+  }
+  catch (error) {
+    showToast(error instanceof Error ? error.message : '添加下载任务失败');
+  }
+  finally {
+    adding.value = false;
+  }
 }
 </script>
 
@@ -191,6 +265,9 @@ async function onDownload() {
         v-model:search-text="searchText"
         variant="desktop"
         :playback-key="playbackKey"
+        :detail-state="machine.detailState.value"
+        :playback-state="machine.state.value"
+        :reload="machine.loadVideo"
         :player="videoPlayer"
         :video-item="machine.videoItem.value"
         :video-source="machine.videoSource.value"
@@ -219,6 +296,9 @@ async function onDownload() {
         v-model:search-text="searchText"
         variant="app"
         :playback-key="playbackKey"
+        :detail-state="machine.detailState.value"
+        :playback-state="machine.state.value"
+        :reload="machine.loadVideo"
         :player="videoPlayer"
         :video-item="machine.videoItem.value"
         :video-source="machine.videoSource.value"
@@ -240,13 +320,34 @@ async function onDownload() {
       />
     </template>
     <van-action-sheet
-      v-model:show="showAddShelfSheet"
+      v-model:show="showAlternatives"
+      class="media-sheet" teleport="body" title="当前线路播放失败"
+      :description="resumeText" cancel-text="暂不切换"
+    >
+      <button
+        v-for="(line, index) in alternateLines" :key="line.resource.id" class="block w-full truncate px-4 py-3 text-center"
+        @click="switchLine(index)"
+      >
+        {{ line.resource.title }} · {{ line.episode.title }}
+      </button>
+    </van-action-sheet>
+    <van-action-sheet
+      v-model:show="showAddShelfSheet" class="media-sheet"
+      teleport="body"
       title="添加到收藏"
       :actions="addShelfActions"
     />
     <CastFloatingBubble
       v-if="displayStore.isAndroid && activeCastDevice && !showCastSheet"
       @click="openCastSheet"
+    />
+    <EpisodeDownloadSheet
+      v-if="downloadResource"
+      v-model:show="showDownload"
+      :resource="downloadResource"
+      :current="downloadResource.id === machine.playingResource.value?.id ? machine.playingEpisode.value?.id : undefined"
+      :busy="adding"
+      @download="downloadSelected"
     />
     <CastDeviceSheet
       v-if="displayStore.isAndroid"
@@ -267,5 +368,10 @@ async function onDownload() {
 <style lang="less">
 .xg-top-bar {
   width: 100% !important;
+}
+
+/* WebView2 全屏播放时视频层可能盖住控件。用不改变亮度的滤镜让视频参与页面合成。 */
+.xg-video-player.xgplayer-pc.xgplayer-is-fullscreen video {
+  filter: brightness(1);
 }
 </style>

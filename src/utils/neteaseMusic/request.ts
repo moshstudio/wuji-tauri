@@ -16,13 +16,6 @@ export enum OSType {
   android = 'android',
   iphone = 'iphone',
 }
-function toBoolean(val: any) {
-  if (typeof val === 'boolean')
-    return val;
-  if (val === '')
-    return val;
-  return val === 'true' || val === '1';
-}
 function cookieObjToString(cookie: Record<string, string>) {
   return Object.keys(cookie)
     .map(

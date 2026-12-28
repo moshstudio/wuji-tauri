@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { SongInfo, SongShelf } from '@wuji-tauri/source-extension';
 import type { SongSource } from '@/types';
-import { onMountedOrActivated } from '@vant/use';
 import {
   MoreOptionsSheet,
   SongSelectShelfSheet,
@@ -10,87 +9,45 @@ import { storeToRefs } from 'pinia';
 import { showLoadingToast } from 'vant';
 import { ref } from 'vue';
 import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
+import { useSourceSearch } from '@/hooks/useSourceSearch';
 import AppSongList from '@/layouts/app/song/SongList.vue';
 import DesktopSongList from '@/layouts/desktop/song/SongList.vue';
 import {
-  useDisplayStore,
   useSongShelfStore,
   useSongStore,
   useStore,
   useSubscribeSourceStore,
 } from '@/store';
-import { createCancellableFunction } from '@/utils/cancelableFunction';
 import { shouldLoadHomeRecommend } from '@/utils/homeRecommend';
 
 const store = useStore();
-const displayStore = useDisplayStore();
 const songStore = useSongStore();
 const shelfStore = useSongShelfStore();
 const subscribeStore = useSubscribeSourceStore();
 const { songSources } = storeToRefs(store);
 
 const searchValue = ref('');
-let playlistTimer: NodeJS.Timeout;
-let songTimer: NodeJS.Timeout;
 const activeTabIndex = ref(0);
 
 const moreOptions = ref(false);
 const moreOptionsSong = ref<SongInfo>();
 const showAddToShelfSheet = ref(false);
 
-const search = createCancellableFunction(async (signal: AbortSignal) => {
-  const keyword = searchValue.value;
-  const t = displayStore.showToast();
-  if (!keyword) {
-    await recommend(true);
-  }
-  else {
-    await Promise.all([
-      ...songSources.value.map(async (source) => {
-        if (signal.aborted)
-          return;
-        await store.songSearchPlaylist(source, keyword, 1);
-      }),
-      ...songSources.value.map(async (source) => {
-        if (signal.aborted)
-          return;
-        await store.songSearchSong(source, keyword, 1);
-      }),
-    ]);
-  }
-  displayStore.closeToast(t);
-});
+const search = useSourceSearch(songSources, searchValue, recommend, {
+  playlist: (source, text, signal) => store.songSearchPlaylist(source, text, 1, signal),
+  songList: (source, text, signal) => store.songSearchSong(source, text, 1, signal),
+}, () => subscribeStore.waitForLoaded(10000, false));
 
 async function recommend(force: boolean = false) {
-  clearTimeout(playlistTimer);
-  playlistTimer = setTimeout(async () => {
-    await Promise.all(
-      songSources.value.map(async (source) => {
-        if (!shouldLoadHomeRecommend(source.item.id, source.playlist, force, 'playlist')) {
-          return;
-        }
-        await store.songRecommendPlayist(source);
-      }),
-    );
-  }, 0);
-  clearTimeout(songTimer);
-  songTimer = setTimeout(async () => {
-    await Promise.all(
-      songSources.value.map(async (source) => {
-        if (!shouldLoadHomeRecommend(source.item.id, source.songList, force, 'songList')) {
-          return;
-        }
-        await store.songRecommendSong(source);
-      }),
-    );
-  }, 0);
+  await Promise.all(songSources.value.flatMap((source) => {
+    const pending = [];
+    if (shouldLoadHomeRecommend(source.item.id, source.playlist, force, 'playlist'))
+      pending.push(store.songRecommendPlayist(source));
+    if (shouldLoadHomeRecommend(source.item.id, source.songList, force, 'songList'))
+      pending.push(store.songRecommendSong(source));
+    return pending;
+  }));
 }
-
-// 首次进入本页，或启用源后首次返回时：仅加载尚未尝试过的源（失败过的不自动重试）
-onMountedOrActivated(async () => {
-  await subscribeStore.waitForLoaded(10000, false);
-  void recommend();
-});
 
 async function playlistToPage(source: SongSource, pageNo: number) {
   const toast = showLoadingToast({
@@ -143,7 +100,7 @@ function addToShelf(song: SongInfo, shelf: SongShelf) {
   shelfStore.addSongToShelf(song, shelf.playlist.id);
 }
 
-function showMoreOptions(source: SongSource, song: SongInfo) {
+function showMoreOptions(_source: SongSource, song: SongInfo) {
   moreOptionsSong.value = song;
   moreOptions.value = true;
 }
@@ -188,7 +145,7 @@ async function openBaseUrl(source: SongSource) {
       :actions="[
         {
           name: '添加到收藏夹',
-          color: '#1989fa',
+          color: 'var(--van-primary-color)',
           callback: () => {
             moreOptions = false;
             showAddToShelfSheet = true;

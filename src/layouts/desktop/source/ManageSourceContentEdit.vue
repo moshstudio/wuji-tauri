@@ -5,7 +5,7 @@ import type {
 } from '@wuji-tauri/source-extension';
 import AppManageSourceContentEdit from '@/layouts/app/source/ManageSourceContentEdit.vue';
 
-const props = defineProps<{
+defineProps<{
   source?: SubscribeSource;
   sourceContent?: SubscribeItem;
   save: (

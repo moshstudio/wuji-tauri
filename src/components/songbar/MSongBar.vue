@@ -1,35 +1,26 @@
 <script setup lang="ts">
-import { Icon } from '@iconify/vue';
+import { PlayPauseButton } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { router } from '@/router';
 import { useDisplayStore, useSongStore } from '@/store';
-import PlayingSongList from '../list/PlayingSongList.vue';
 import DraggableSongBar from './DraggableSongBar.vue';
 
 const songStore = useSongStore();
 const displayStore = useDisplayStore();
 const { playingSong } = storeToRefs(songStore);
 const { showSongPlayingList } = storeToRefs(displayStore);
-
-function togglePlay() {
-  if (songStore.isPlaying) {
-    songStore.onPause();
-  }
-  else {
-    songStore.onPlay();
-  }
-}
 </script>
 
 <template>
   <transition name="fade">
     <div v-if="playingSong" class="flex h-[60px] shrink-0 select-none flex-col">
-      <div class="z-[1002] flex grow flex-col bg-[--van-background]">
+      <div class="z-[1002] flex grow flex-col bg-[--van-background-2]">
         <div class="z-[1003] h-[6px] w-full">
           <van-slider
             v-model="songStore.audioCurrent"
             :min="0"
-            :max="songStore.audioDuration"
+            :max="songStore.audioDuration || 1"
+            :disabled="!songStore.audioDuration" aria-label="播放进度"
             bar-height="4px"
             button-size="6px"
             class="z-[1002]"
@@ -46,58 +37,22 @@ function togglePlay() {
               }
             "
           />
-          <div class="right-buttons flex gap-3 px-2">
-            <transition name="transform" mode="out-in">
-              <div
-                v-if="songStore.isPlaying"
-                key="pause"
-                label="playButton"
-                class="van-haptics-feedback cursor-pointer text-[#1989fa] hover:scale-105"
-                style="touch-action: manipulation"
-                @click.stop="togglePlay"
-              >
-                <Icon icon="ion:pause-circle" width="24px" height="24px" />
-              </div>
-              <div
-                v-else
-                key="play"
-                label="playButton"
-                class="van-haptics-feedback cursor-pointer text-[#1989fa] hover:scale-105"
-                style="touch-action: manipulation"
-                @click.stop="togglePlay"
-              >
-                <Icon icon="ion:play-circle" width="24px" height="24px" />
-              </div>
-            </transition>
-            <Icon
-              icon="solar:playlist-minimalistic-2-bold"
-              width="24px"
-              height="24px"
-              class="van-haptics-feedback cursor-pointer text-gray-400 hover:scale-105"
-              @click.stop="() => (showSongPlayingList = !showSongPlayingList)"
+          <div class="right-buttons flex gap-1 px-1">
+            <PlayPauseButton
+              class="media-action" circle :size="26" :loading="songStore.preparingSong"
+              :is-playing="songStore.isPlaying" :play="() => songStore.onPlay()" :pause="() => songStore.onPause()"
             />
+            <button class="media-action" aria-label="播放队列" @click.stop="showSongPlayingList = !showSongPlayingList">
+              <van-icon name="bars" size="24" color="var(--van-text-color-2)" />
+            </button>
           </div>
         </div>
       </div>
     </div>
   </transition>
-  <PlayingSongList v-model:show="showSongPlayingList" />
 </template>
 
 <style scoped lang="less">
-.transform-enter-active,
-.transform-leave-active {
-  transition: transform 0.1s linear;
-  -webkit-transition: transform 0.1s linear;
-}
-
-.transform-enter-from {
-  transform: rotateZ(45deg) translateZ(0);
-}
-
-.transform-leave-to {
-  transform: rotateZ(-45deg) translateZ(0);
-}
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity 0.5s ease;

@@ -36,6 +36,7 @@ export interface ReadTheme {
 }
 
 export interface BookHistory {
+  _sourceScoped?: boolean;
   book: BookItem;
   lastReadChapter?: BookChapter;
   lastReadTime: number;

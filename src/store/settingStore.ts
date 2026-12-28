@@ -7,9 +7,13 @@ import { checkAutostartEnabled, setAutostartEnabled } from '@/utils/autostart';
 export const useSettingStore = defineStore('setting', () => {
   // 音乐自动切换源
   const songAutoSwitchSource = useStorageAsync('songAutoSwitchSource', true);
+  const songSkipTrials = useStorage('songSkipTrials', true);
+  const songRememberSource = useStorage('songRememberSource', true);
 
   // 显示历史记录
   const showViewHistory = useStorageAsync('showViewHistory', true);
+  const recordHistory = useStorage('recordHistory', true);
+  const startupPage = useStorage('startupPage', 'last');
 
   // 自动更新订阅源
   const autoUpdateSubscribeSource = useStorage(
@@ -69,7 +73,11 @@ export const useSettingStore = defineStore('setting', () => {
 
   return {
     songAutoSwitchSource,
+    songSkipTrials,
+    songRememberSource,
     showViewHistory,
+    recordHistory,
+    startupPage,
     autoUpdateSubscribeSource,
     paginationPosition,
     enableAutostart,

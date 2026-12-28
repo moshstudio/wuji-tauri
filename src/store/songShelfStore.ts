@@ -4,18 +4,20 @@ import type {
   SongShelf,
 } from '@wuji-tauri/source-extension';
 
-import { debounceFilter, useStorageAsync } from '@vueuse/core';
+import { SongShelfType } from '@wuji-tauri/source-extension/enums';
 
-import { SongShelfType } from '@wuji-tauri/source-extension';
+import { recordLikes } from '@wuji-tauri/sync';
 import _ from 'lodash';
-
 import { nanoid } from 'nanoid';
+
 import { defineStore } from 'pinia';
 import { showToast } from 'vant';
-import { markRaw } from 'vue';
 
 import HeartSVG from '@/assets/heart-fill.svg';
+
 import { SyncTypes } from '@/types/sync';
+import { mediaKey, sameMedia, syncKey } from '@/utils/shelfIdentity';
+import { useAccountData } from './accountData';
 import { enqueueOp } from './cloudSyncOps';
 import { createKVStore } from './utils';
 
@@ -23,28 +25,27 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
   const kvStorage = createKVStore('songShelfStore');
   const storage = kvStorage.storage;
 
-  const songCreateShelf = useStorageAsync<SongShelf[]>(
+  const songCreateShelf = useAccountData<SongShelf[]>(
+    SyncTypes.SongShelf,
     'songShelf',
     [],
     storage,
-    {
-      eventFilter: debounceFilter(500),
-    },
+    500,
   );
-  const songPlaylistShelf = useStorageAsync<SongShelf[]>(
+  const songPlaylistShelf = useAccountData<SongShelf[]>(
+    SyncTypes.SongShelf,
     'songPlaylistShelf',
     [],
     storage,
-    {
-      eventFilter: debounceFilter(500),
-    },
+    500,
   );
-  const songLikeShelf = useStorageAsync<SongShelf>(
+  const songLikeShelf = useAccountData<SongShelf>(
+    SyncTypes.SongShelf,
     'songLikeShelf',
     {
       type: SongShelfType.like,
       playlist: {
-        id: nanoid(),
+        id: 'like',
         name: '我喜欢的音乐',
         picUrl: HeartSVG,
         sourceId: '',
@@ -57,16 +58,14 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
       createTime: Date.now(),
     },
     storage,
-    {
-      eventFilter: debounceFilter(500),
-    },
+    500,
   );
   const songInLikeShelf = (song: SongInfo) => {
     if (!song)
       return false;
     return (
       songLikeShelf.value?.playlist.list?.list.some(
-        item => item.id === song.id,
+        item => sameMedia(item, song),
       ) || false
     );
   };
@@ -74,7 +73,7 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
     if (!playlist)
       return false;
     return songPlaylistShelf.value.some(
-      item => item.playlist.id === playlist.id,
+      item => sameMedia(item.playlist, playlist),
     );
   };
 
@@ -84,7 +83,7 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
       enqueueOp({
         type: SyncTypes.SongShelf,
         op: 'upsertSongLike',
-        entityId: shelf.playlist.id,
+        entityId: 'like',
         payload: { ..._.cloneDeep(shelf) },
         clientUpdatedAt: now,
       });
@@ -93,7 +92,7 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
     enqueueOp({
       type: SyncTypes.SongShelf,
       op: 'upsertSongPlaylist',
-      entityId: shelf.playlist.id,
+      entityId: syncKey(shelf, shelf.playlist),
       payload: {
         ..._.cloneDeep(shelf),
         _bucket: shelf.type === SongShelfType.playlist ? 'playlist' : 'create',
@@ -148,12 +147,14 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
       page: 1,
       totalPage: 1,
     };
-    if (shelf.playlist.list.list.find(item => item.id === song.id)) {
+    if (shelf.playlist.list.list.find(item => sameMedia(item, song))) {
       showToast('已存在');
       return false;
     }
     else {
       shelf.playlist.list.list.push(song);
+      if (shelf.type === SongShelfType.like)
+        recordLikes(shelf, [song], true, Date.now());
       showToast(`已添加到${shelf.playlist.name}`);
       enqueueSongShelf(shelf);
       return true;
@@ -173,7 +174,11 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
       showToast('收藏夹不存在');
       return false;
     }
-    _.remove(shelf?.playlist.list?.list || [], item => item.id === song.id);
+    const removed = _.remove(shelf.playlist.list?.list || [], item => sameMedia(item, song));
+    if (!removed.length)
+      return false;
+    if (shelf.type === SongShelfType.like)
+      recordLikes(shelf, removed, false, Date.now());
     showToast(`已从 ${shelf.playlist.name} 移除`);
     enqueueSongShelf(shelf);
     return true;
@@ -194,7 +199,7 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
 
   const addPlaylistToShelf = (playlist: PlaylistInfo): boolean => {
     const find = songPlaylistShelf.value.find(
-      item => item.playlist.id === playlist.id,
+      item => sameMedia(item.playlist, playlist),
     );
     if (find) {
       showToast('已存在');
@@ -203,6 +208,7 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
     const createTime = Date.now();
     const newShelf: SongShelf = {
       type: SongShelfType.playlist,
+      _sourceScoped: true,
       playlist,
       createTime,
     };
@@ -210,49 +216,71 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
     enqueueOp({
       type: SyncTypes.SongShelf,
       op: 'upsertSongPlaylist',
-      entityId: playlist.id,
+      entityId: mediaKey(playlist),
       payload: { ..._.cloneDeep(newShelf), _bucket: 'playlist' },
       clientUpdatedAt: createTime,
     });
     return true;
   };
-  const removeSongShelf = (songShelfId: string): boolean => {
-    const removed = _.remove(
-      songCreateShelf.value,
-      item => item.playlist.id === songShelfId,
-    );
-    if (removed.length) {
-      showToast('删除成功');
-      enqueueOp({
-        type: SyncTypes.SongShelf,
-        op: 'removeSongPlaylist',
-        entityId: songShelfId,
-        clientUpdatedAt: Date.now(),
-      });
-      return true;
+  function removeSongShelf(shelf: SongShelf) {
+    const bucket = shelf.type === SongShelfType.create ? songCreateShelf : songPlaylistShelf;
+    const index = bucket.value.findIndex(item => sameMedia(item.playlist, shelf.playlist));
+    if (index < 0 || shelf.type === SongShelfType.like)
+      return false;
+    const [removed] = bucket.value.splice(index, 1);
+    enqueueOp({
+      type: SyncTypes.SongShelf,
+      op: 'removeSongPlaylist',
+      entityId: syncKey(removed, removed.playlist),
+      clientUpdatedAt: Date.now(),
+    });
+    return true;
+  }
+
+  function renameShelf(shelf: SongShelf, name: string) {
+    if (!name.trim() || !songCreateShelf.value.includes(shelf))
+      return;
+    if (songCreateShelf.value.some(other => other !== shelf && other.playlist.name === name.trim())) {
+      showToast('歌单名已存在');
+      return;
     }
-    const removed2 = _.remove(
-      songPlaylistShelf.value,
-      item => item.playlist.id === songShelfId,
-    );
-    if (removed2.length) {
-      showToast('删除成功');
-      enqueueOp({
-        type: SyncTypes.SongShelf,
-        op: 'removeSongPlaylist',
-        entityId: songShelfId,
-        clientUpdatedAt: Date.now(),
-      });
-      return true;
+    shelf.playlist.name = name.trim();
+    enqueueSongShelf(shelf);
+  }
+
+  function changeSongs(shelf: SongShelf, songs: SongInfo[], add: boolean) {
+    if (shelf !== songLikeShelf.value && !songCreateShelf.value.includes(shelf))
+      return 0;
+    const list = shelf.playlist.list ||= { list: [], page: 1, totalPage: 1 };
+    const changed: SongInfo[] = [];
+    if (add) {
+      const seen = new Set(list.list.map(mediaKey));
+      for (const song of songs) {
+        const key = mediaKey(song);
+        if (!seen.has(key)) {
+          list.list.push(song);
+          changed.push(song);
+          seen.add(key);
+        }
+      }
     }
-    return false;
-  };
+    else {
+      const keys = new Set(songs.map(mediaKey));
+      changed.push(..._.remove(list.list, song => keys.has(mediaKey(song))));
+    }
+    const count = changed.length;
+    if (count && shelf.type === SongShelfType.like)
+      recordLikes(shelf, changed, add, Date.now());
+    if (count)
+      enqueueSongShelf(shelf);
+    return count;
+  }
 
   const syncData = () => {
     return {
-      songCreateShelf: markRaw(songCreateShelf.value),
-      songPlaylistShelf: markRaw(songPlaylistShelf.value),
-      songLikeShelf: markRaw(songLikeShelf.value),
+      songCreateShelf: songCreateShelf.value,
+      songPlaylistShelf: songPlaylistShelf.value,
+      songLikeShelf: songLikeShelf.value,
     };
   };
   const loadSyncData = async (data: {
@@ -262,7 +290,8 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
   }) => {
     songCreateShelf.value = data.songCreateShelf;
     songPlaylistShelf.value = data.songPlaylistShelf;
-    songLikeShelf.value = data.songLikeShelf;
+    if (data.songLikeShelf?.playlist)
+      songLikeShelf.value = data.songLikeShelf;
   };
   const clear = async () => {
     songCreateShelf.value = [];
@@ -270,7 +299,7 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
     songLikeShelf.value = {
       type: SongShelfType.like,
       playlist: {
-        id: nanoid(),
+        id: 'like',
         name: '我喜欢的音乐',
         picUrl: HeartSVG,
         sourceId: '',
@@ -282,7 +311,6 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
       },
       createTime: Date.now(),
     };
-    await storage.clear();
   };
   return {
     storage,
@@ -297,6 +325,8 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
     removeSongFromShelf,
     addPlaylistToShelf,
     removeSongShelf,
+    renameShelf,
+    changeSongs,
     syncData,
     loadSyncData,
     clear,

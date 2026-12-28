@@ -42,7 +42,7 @@ async function initLoad() {
   return await load(1);
 }
 
-async function load(pageNo: number) {
+async function load(_pageNo: number) {
   if (!findPage('constructor')?.code) {
     showFailToast('《初始化》code未定义!');
     return;

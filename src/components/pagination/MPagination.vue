@@ -62,66 +62,39 @@ function changePage(params: PickerConfirmEventParams) {
     ]"
   >
     <div class="flex h-full w-full items-center justify-around">
-      <div
-        class="van-haptics-feedback pagination-btn z-[10] flex h-full w-full flex-1 items-center justify-center rounded-l-[6px] p-2"
-        :class="{ disabled: pageNo <= 1 }"
-        @click="
-          () => {
-            if (pageNo > 1) {
-              toPage(pageNo - 1);
-            }
-          }
-        "
+      <button
+        type="button"
+        class="pagination-btn z-[10] flex h-full w-full flex-1 items-center justify-center rounded-l-[6px] p-1"
+        :disabled="pageNo <= 1" aria-label="上一页"
+        @click="toPage(pageNo - 1)"
       >
         <van-icon
           name="arrow-left"
           size="14"
           :color="useGlass ? 'white' : 'var(--van-text-color)'"
         />
-      </div>
-      <div
-        class="pagination-btn z-[10] flex h-full w-full flex-1 items-center justify-center p-2 text-xs"
+      </button>
+      <button
+        type="button"
+        class="pagination-btn z-[10] flex h-full w-full flex-1 items-center justify-center whitespace-nowrap px-1 text-[13px] tabular-nums"
         :class="useGlass ? 'text-white' : 'text-[var(--van-text-color)]'"
+        aria-label="选择页码"
         @click="showPicker = true"
       >
         {{ pageNo }}/{{ pageCount }}
-      </div>
-      <div
-        class="van-haptics-feedback pagination-btn z-[10] flex h-full w-full flex-1 items-center justify-center rounded-r-[6px] p-2"
-        :class="{ disabled: pageNo >= Number(pageCount) }"
-        @click="
-          () => {
-            if (pageNo < Number(pageCount)) {
-              toPage(pageNo + 1);
-            }
-          }
-        "
+      </button>
+      <button
+        type="button"
+        class="pagination-btn z-[10] flex h-full w-full flex-1 items-center justify-center rounded-r-[6px] p-1"
+        :disabled="pageNo >= Number(pageCount)" aria-label="下一页"
+        @click="toPage(pageNo + 1)"
       >
         <van-icon
           name="arrow"
           size="14"
           :color="useGlass ? 'white' : 'var(--van-text-color)'"
         />
-      </div>
-      <!-- <van-button
-        :plain="true"
-        size="small"
-        :disabled="pageNo <= 1"
-        @click="() => toPage(pageNo - 1)"
-      >
-        <van-icon name="arrow-left" size="14" />
-      </van-button>
-      <div class="z-[10] cursor-pointer text-xs" @click="showPicker = true">
-        {{ pageNo }}/{{ pageCount }}
-      </div>
-      <van-button
-        :plain="true"
-        size="small"
-        :disabled="pageNo >= Number(pageCount)"
-        @click="() => toPage(pageNo + 1)"
-      >
-        <van-icon name="arrow" size="14" />
-      </van-button> -->
+      </button>
       <van-popup
         v-model:show="showPicker"
         close-on-popstate
@@ -144,35 +117,9 @@ function changePage(params: PickerConfirmEventParams) {
 </template>
 
 <style scoped lang="less">
-.pagination-btn {
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  cursor: pointer;
-  user-select: none;
-
-  &:hover {
-    background-color: rgba(0, 0, 0, 0.05);
-  }
-
-  &:active {
-    background-color: rgba(0, 0, 0, 0.1);
-  }
-
-  &.disabled {
-    opacity: 0.2;
-    pointer-events: none;
-  }
-}
-
-.use-glass {
-  .pagination-btn {
-    &:hover {
-      background-color: rgba(255, 255, 255, 0.1);
-    }
-
-    &:active {
-      background-color: rgba(255, 255, 255, 0.15);
-    }
-  }
+.pagination-btn:disabled {
+  opacity: .4;
+  cursor: not-allowed;
 }
 
 :deep(.van-pagination__items) {

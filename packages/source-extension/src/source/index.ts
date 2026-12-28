@@ -1,8 +1,8 @@
-import type { BooksList } from '@se/book';
-import type { ComicsList } from '@se/comic';
-import type { PhotoList } from '@se/photo';
-import type { PlaylistList, SongList } from '@se/song';
-import type { VideosList } from '@se/video';
+import type { BooksList } from '../book';
+import type { ComicsList } from '../comic';
+import type { PhotoList } from '../photo';
+import type { PlaylistList, SongList } from '../song';
+import type { VideosList } from '../video';
 
 export enum SourceType {
   Photo = 'photo',

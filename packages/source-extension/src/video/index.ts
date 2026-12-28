@@ -62,6 +62,12 @@ export interface VideoList {
 export type VideosList = VideoList | VideoList[];
 
 export interface VideoItemInShelf {
+  _sourceScoped?: boolean;
+  lastReadTime?: number;
+  lastWatchTitle?: string;
+  lastWatchDuration?: number;
+  lastEpisodeEnded?: boolean;
+  lastWatchPosition?: number;
   video: VideoItem;
   createTime?: number;
   extra?: any;

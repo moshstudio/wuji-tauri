@@ -12,11 +12,12 @@ import { showFailToast } from 'vant';
 import { ref, shallowRef } from 'vue';
 import { usePageDataLoader } from '@/hooks/usePageDataLoader';
 import {
-  useDisplayStore,
   useStore,
   useSubscribeSourceStore,
   useVideoShelfStore,
 } from '@/store';
+import { ensureSource } from '@/utils/sourceAccess';
+import { recordSourceResult } from '@/utils/sourceHealth';
 import {
   shouldFastPathWebviewFallback,
 } from '@/utils/videoMediaType';
@@ -25,7 +26,6 @@ import {
   resolveUrlViaWebview,
   resolveVideoEpisodeUrl,
 } from '@/utils/videoPlayResolver';
-import { ensureSource } from '@/utils/sourceAccess';
 import { RetryStrategy } from './useRetryStrategy';
 
 // ─── 状态定义 ───
@@ -53,11 +53,11 @@ export function usePlaybackStateMachine(options: {
 }) {
   const store = useStore();
   const subscribeStore = useSubscribeSourceStore();
-  const displayStore = useDisplayStore();
   const shelfStore = useVideoShelfStore();
 
   // --- 核心状态 ---
   const state = ref<PlaybackStateKind>('idle');
+  const detailState = ref<'loading' | 'ready' | 'failed'>('loading');
   const videoSource = ref<VideoSource>();
   const videoItem = ref<VideoItem>();
   const playingResource = ref<VideoResource>();
@@ -148,8 +148,8 @@ export function usePlaybackStateMachine(options: {
       return false;
     }
     state.value = 'fetching-url';
+    const startedAt = Date.now();
 
-    const t = displayStore.showToast();
     try {
       state.value = 'resolving';
       const { raw, resolved, webviewUsed } = await resolveVideoEpisodeUrl({
@@ -161,11 +161,11 @@ export function usePlaybackStateMachine(options: {
         signal,
         allowWebviewFallback: shouldAllowWebviewFallbackForRaw,
       });
-      displayStore.closeToast(t);
 
       if (isStale(signal))
         return false;
 
+      recordSourceResult(options.sourceId.value, 'resolve', 'resolved', Date.now() - startedAt);
       retryStrategy.value.resetForNewUrl(raw.url);
       return applyResolved(resolved, signal, {
         rawUrl: raw.url,
@@ -174,10 +174,10 @@ export function usePlaybackStateMachine(options: {
     }
     catch (error) {
       console.error('[Playback] resolve episode url error', error);
-      displayStore.closeToast(t);
       if (isStale(signal))
         return false;
       state.value = 'error';
+      recordSourceResult(options.sourceId.value, 'resolve', 'error', Date.now() - startedAt);
       errorMessage.value = '播放地址获取失败';
       showFailToast('播放地址获取失败');
       return false;
@@ -190,6 +190,7 @@ export function usePlaybackStateMachine(options: {
   async function loadVideo() {
     const signal = beginTransition();
     state.value = 'loading-data';
+    detailState.value = 'loading';
     resolvedSrc.value = undefined;
     resolvedSrcMeta.value = undefined;
 
@@ -220,6 +221,8 @@ export function usePlaybackStateMachine(options: {
       }
 
       const ensured = await ensureSource(options.sourceId.value, 'video');
+      if (combinedAborted())
+        return true;
       if (!ensured.ok) {
         shouldReload.value = true;
         return true;
@@ -232,11 +235,9 @@ export function usePlaybackStateMachine(options: {
         return false;
       }
 
-      const t = displayStore.showToast();
       const detail
         = (await store.videoDetail(ensured.source, videoItem.value, { silent: true }))
           || undefined;
-      displayStore.closeToast(t);
       if (combinedAborted())
         return true;
 
@@ -251,6 +252,7 @@ export function usePlaybackStateMachine(options: {
         return false;
       }
 
+      detailState.value = 'ready';
       const hasContent
         = videoItem.value.resources?.length
           && videoItem.value.resources.some(r => r.episodes?.length);
@@ -271,6 +273,11 @@ export function usePlaybackStateMachine(options: {
         return true;
 
       if (playingResource.value && playingEpisode.value) {
+        const saved = shelfStore.getVideoFromShelf(videoItem.value);
+        if (saved?.lastWatchPosition != null && saved.video.lastWatchResourceId === playingResource.value.id
+          && saved.video.lastWatchEpisodeId === playingEpisode.value.id) {
+          playingEpisode.value.lastWatchPosition ??= saved.lastWatchPosition;
+        }
         shelfStore.updateVideoPlayInfo(videoItem.value, {
           resource: playingResource.value,
           episode: playingEpisode.value,
@@ -280,6 +287,13 @@ export function usePlaybackStateMachine(options: {
 
       return true;
     });
+    if (!signal.aborted && state.value === 'loading-data') {
+      state.value = 'idle';
+      if (detailState.value === 'loading') {
+        detailState.value = 'failed';
+        shouldReload.value = true;
+      }
+    }
   }
 
   /** 切换剧集 / 线路 */
@@ -313,13 +327,23 @@ export function usePlaybackStateMachine(options: {
     switch (action.type) {
       case 'switch-media-type': {
         const current = resolvedSrc.value;
-        if (!current)
+        if (!current) {
+          state.value = 'error';
           return;
+        }
         const newSrc: VideoUrlMap = { ...current, type: action.nextType };
         console.warn(
           `[Playback] type ${current.type ?? '(none)'} failed, retry ${action.nextType}`,
         );
-        await resolveAndApply(newSrc, signal);
+        try {
+          await resolveAndApply(newSrc, signal);
+        }
+        catch {
+          if (!isStale(signal)) {
+            state.value = 'error';
+            errorMessage.value = '播放失败';
+          }
+        }
         break;
       }
       case 'webview-fallback': {
@@ -396,6 +420,7 @@ export function usePlaybackStateMachine(options: {
   /** 从外部恢复已知的 src（KeepAlive 恢复时用） */
   function restoreSrc(src: VideoUrlMap) {
     resolvedSrc.value = src;
+    detailState.value = 'ready';
     state.value = 'playing';
   }
 
@@ -404,6 +429,7 @@ export function usePlaybackStateMachine(options: {
     abortCurrent();
     retryStrategy.value.reset();
     state.value = 'idle';
+    detailState.value = 'loading';
     videoSource.value = undefined;
     videoItem.value = undefined;
     playingResource.value = undefined;
@@ -417,6 +443,7 @@ export function usePlaybackStateMachine(options: {
   return {
     // 状态（只读）
     state,
+    detailState,
     videoSource,
     videoItem,
     playingResource,

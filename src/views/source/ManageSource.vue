@@ -24,11 +24,11 @@ function syncSubscribeSources() {
 }
 
 function sourceDisabled(source: SubscribeSource) {
-  return source.detail?.urls.every(url => url.disable === true) || false;
+  return !!source.disable || source.detail.urls.every(url => url.disable);
 }
 function enableSource(source: SubscribeSource, enable: boolean) {
-  // van-switch 的 enable 语义：true=开启；此处入参沿用原逻辑（enable 为 true 时表示「切换后应为禁用」来自旧 UI）
-  sourceStore.setSourceDisabled(source, enable);
+  if (!sourceStore.setSourceDisabled(source, !enable))
+    return;
   syncSubscribeSources();
 }
 
@@ -62,7 +62,8 @@ function enableItem(
   item: SubscribeItem,
   enable: boolean,
 ) {
-  sourceStore.setSubscribeItemDisabled(source, item, enable);
+  if (!sourceStore.setSubscribeItemDisabled(source, item, !enable))
+    return;
   syncSubscribeSources();
 }
 

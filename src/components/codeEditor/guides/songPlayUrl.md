@@ -5,6 +5,7 @@
  * 歌曲URL映射接口 - 定义不同音质和资源的URL
  */
 export interface SongUrlMap {
+  isTrial?: boolean; // 仅能试听时请设为 true，方便播放器继续寻找完整音源
   '128k'?: string; // 128kbps音质URL
   '128'?: string;  // 128kbps音质URL(简写)
   '320k'?: string; // 320kbps音质URL

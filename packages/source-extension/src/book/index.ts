@@ -9,6 +9,8 @@ export interface BookChapter {
   url?: string;
   readingPage?: number;
   readingParagraph?: number;
+  /** 翻页模式下，页首在段落内的字符偏移。 */
+  readingOffset?: number;
 }
 
 export type ChapterList = BookChapter[];
@@ -41,6 +43,7 @@ export interface BookList {
 export type BooksList = BookList | BookList[];
 
 export interface BookItemInShelf {
+  _sourceScoped?: boolean;
   book: BookItem;
   lastReadChapter?: BookChapter;
   lastReadTime?: number;
@@ -146,14 +149,16 @@ abstract class BookExtension extends Extension {
     if (ret) {
       ret.sourceId = String(this.id);
       if (origin.chapters) {
-        // 同步 readingPage
+        const previous = new Map(origin.chapters.map(ch => [ch.id, ch]));
         ret.chapters ||= [];
-        ret.chapters.forEach((c) => {
-          const originC = origin.chapters?.find(c2 => c2.id === c.id);
-          if (originC && originC.readingPage) {
-            c.readingPage = originC.readingPage;
+        for (const chapter of ret.chapters) {
+          const saved = previous.get(chapter.id);
+          if (saved && (saved.readingPage != null || saved.readingParagraph != null)) {
+            chapter.readingPage = saved.readingPage;
+            chapter.readingParagraph = saved.readingParagraph;
+            chapter.readingOffset = saved.readingOffset;
           }
-        });
+        }
       }
     }
     return ret;

@@ -6,12 +6,13 @@ import type {
 } from '@wuji-tauri/source-extension';
 
 import type { ComicSource } from '@/types';
-import { Icon } from '@iconify/vue';
 import { LiquidGlassContainer } from '@tinymomentum/liquid-glass-vue';
 import { LoadImage } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
-import { nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue';
-import AddShelfButton from '@/components/button/AddShelfButton.vue';
+import { onActivated, onDeactivated, onMounted, ref, watch } from 'vue';
+import ReaderDirectory from '@/components/reader/ReaderDirectory.vue';
+import ReaderHeader from '@/components/reader/ReaderHeader.vue';
+import ReaderToolbar from '@/components/reader/ReaderToolbar.vue';
 import { router } from '@/router';
 import { useDisplayStore } from '@/store';
 import { useBackStore } from '@/store/backStore';
@@ -22,6 +23,7 @@ defineProps<{
   chapterList?: ComicChapter[];
   chapter?: ComicChapter;
   chapterContent?: ComicContent;
+  onImageLoaded: (content: ComicContent) => void;
   inShelf: boolean;
   addToShelf: () => void;
   showSetting: () => void;
@@ -60,13 +62,8 @@ watch(
 );
 
 const isShowChapterList = ref(false);
-async function showChapterList() {
+function showChapterList() {
   isShowChapterList.value = true;
-  await nextTick();
-  document.querySelector('.reading-chapter')?.scrollIntoView({
-    block: 'center',
-    behavior: 'instant',
-  });
 }
 
 const showMenu = ref(false);
@@ -94,54 +91,11 @@ onDeactivated(() => {
     <div
       class="top_menu fixed left-0 top-0 z-[5] flex w-full flex-col gap-2 bg-[var(--van-background)] p-2 shadow transition"
     >
-      <div class="flex flex-nowrap items-center justify-between">
-        <div class="flex flex-nowrap items-center">
-          <van-icon
-            name="arrow-left"
-            color="var(--van-text-color)"
-            size="22"
-            @click="backStore.back"
-          />
-          <span class="ml-2 line-clamp-1 text-sm text-[var(--van-text-color)]">
-            {{ comic?.title }}
-          </span>
-        </div>
-        <div class="options flex items-center gap-3 pr-2">
-          <van-icon
-            name="down"
-            class="van-haptics-feedback text-[var(--van-text-color)]"
-            @click="onDownload"
-          />
-          <van-icon
-            name="replay"
-            class="van-haptics-feedback text-[var(--van-text-color)]"
-            @click="refreshChapter"
-          />
-          <van-icon
-            name="exchange"
-            class="van-haptics-feedback text-[var(--van-text-color)]"
-            @click="showSwitchSource"
-          />
-
-          <AddShelfButton
-            size="mini"
-            :is-added="inShelf"
-            :add-click="addToShelf"
-            :added-click="() => router.push({ name: 'ComicShelf' })"
-          />
-        </div>
-      </div>
-      <div
-        class="flex flex-nowrap items-center justify-between text-xs text-[var(--van-text-color)]"
-      >
-        <span v-if="chapter">{{ chapter?.title }}</span>
-        <div
-          v-if="comicSource"
-          class="mr-2 rounded p-1 text-[var(--van-primary-color)]"
-        >
-          {{ comicSource?.item.name }}
-        </div>
-      </div>
+      <ReaderHeader
+        :title="comic?.title" :chapter="chapter?.title" :source="comicSource?.item.name" :in-shelf="inShelf"
+        @back="backStore.back()" @download="onDownload?.()" @refresh="refreshChapter()" @switch-source="showSwitchSource()"
+        @add="addToShelf()" @shelf="router.push({ name: 'ComicShelf' })"
+      />
     </div>
     <div
       v-remember-scroll
@@ -154,7 +108,7 @@ onDeactivated(() => {
       >
         <div
           v-for="(item, index) in chapterContent?.photos"
-          :key="index"
+          :key="JSON.stringify([chapter?.id, index, item])"
           class="min-h-[50px] w-full text-center leading-[0]"
         >
           <LoadImage
@@ -163,6 +117,7 @@ onDeactivated(() => {
             :compress="false"
             fit="contain"
             :lazy-load="true"
+            :load="() => chapterContent && onImageLoaded(chapterContent)"
           />
         </div>
       </div>
@@ -187,107 +142,35 @@ onDeactivated(() => {
         <div
           class="flex h-full w-full flex-col items-center gap-0 leading-[0]"
         >
-          <div
-            class="z-10 flex h-full w-full flex-1 cursor-pointer items-center justify-center p-2"
-            @click.stop="() => prevChapter()"
+          <button
+            class="glass-step z-10 flex h-full w-full flex-1 items-center justify-center p-2"
+            aria-label="上一话"
+            @click.stop="prevChapter()"
           >
             <van-icon name="arrow-up" size="14" color="white" />
-          </div>
-          <div
-            class="z-10 flex h-full w-full flex-1 cursor-pointer items-center justify-center p-2"
-            @click.stop="() => nextChapter()"
+          </button>
+          <button
+            class="glass-step z-10 flex h-full w-full flex-1 items-center justify-center p-2"
+            aria-label="下一话"
+            @click.stop="nextChapter()"
           >
             <van-icon name="arrow-down" size="14" color="white" />
-          </div>
+          </button>
         </div>
       </LiquidGlassContainer>
     </van-floating-bubble>
 
     <!-- 底部菜单 -->
     <div
-      class="bottom up-shadow fixed bottom-0 left-0 z-[6] flex w-full flex-col bg-[var(--van-background)] p-2 pb-[50px] text-[var(--van-text-color)] transition"
+      class="bottom up-shadow fixed bottom-0 left-0 z-[6] flex w-full flex-col bg-[var(--van-background-2)] p-2 pb-[50px] text-[var(--van-text-color)] transition"
     >
-      <div class="flex items-center justify-between gap-[10px]">
-        <div
-          class="van-haptics-feedback w-[50px] text-sm"
-          @click="() => prevChapter()"
-        >
-          上一章
-        </div>
-
-        <div
-          class="van-haptics-feedback w-[50px] text-sm"
-          @click="() => nextChapter()"
-        >
-          下一章
-        </div>
-      </div>
-      <div class="flex w-full items-center justify-between gap-1 text-sm">
-        <div
-          class="van-haptics-feedback flex flex-col items-center gap-1 p-2"
-          @click="() => showChapterList()"
-        >
-          <Icon icon="tabler:list" width="20" height="20" />
-          章节
-        </div>
-        <div
-          class="van-haptics-feedback flex flex-col items-center gap-1 p-2"
-          @click="showSetting"
-        >
-          <Icon icon="ci:font" width="20" height="20" />
-          界面
-        </div>
-      </div>
+      <ReaderToolbar comic :settings="displayStore.isAndroid" @previous="prevChapter()" @next="nextChapter()" @directory="showChapterList" @settings="showSetting" />
     </div>
-    <van-popup
-      v-model:show="isShowChapterList"
-      close-on-popstate
-      teleport="body"
-      position="left"
-      :style="{
-        minWidth: '30%',
-        maxWidth: '70%',
-        height: '100%',
-        backgroundColor: 'var(--van-background)',
-      }"
-      class="scrollbar scrollbar-track-transparent scrollbar-thumb-gray-400/60"
-    >
-      <van-list>
-        <template v-for="item in comic?.chapters" :key="item.id">
-          <div
-            class="van-haptics-feedback flex select-none flex-nowrap items-center justify-start gap-2 p-2 text-sm"
-            :class="{
-              'reading-chapter': chapter?.id === item.id,
-            }"
-            @click="
-              () => {
-                toChapter(item);
-                isShowChapterList = false;
-                showMenu = false;
-              }
-            "
-          >
-            <Icon
-              v-if="chapter?.id === item.id"
-              icon="iconamoon:eye-thin"
-              width="24"
-              height="24"
-              color="var(--van-primary-color)"
-            />
-            <span
-              class="flex-grow overflow-hidden text-ellipsis text-nowrap text-left"
-              :class="
-                chapter?.id === item.id
-                  ? 'text-[var(--van-primary-color)]'
-                  : 'text-[var(--van-text-color)]'
-              "
-            >
-              {{ item.title }}
-            </span>
-          </div>
-        </template>
-      </van-list>
-    </van-popup>
+    <ReaderDirectory
+      v-model:show="isShowChapterList" position="left"
+      :chapters="chapterList?.length ? chapterList : comic?.chapters" :current="chapter?.id"
+      @select="item => { toChapter(item); showMenu = false }"
+    />
   </div>
 </template>
 

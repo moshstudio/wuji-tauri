@@ -1,21 +1,24 @@
 <script setup lang="ts">
 import type { SongInfo } from '@wuji-tauri/source-extension';
 import type { SongSource } from '@/types';
-import { MPlaylistCard, MSongCard } from '@wuji-tauri/components';
+import { MSongCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { ref } from 'vue';
-import ResponsiveGrid2 from '@/components/grid/ResponsiveGrid2.vue';
+import AppPullRefresh from '@/components/AppPullRefresh.vue';
+import MediaGrid from '@/components/grid/MediaGrid.vue';
+import PosterCard from '@/components/grid/PosterCard.vue';
 import MHeader from '@/components/header/MHeader.vue';
-import HorizonList from '@/components/list/HorizonList.vue';
-import NoEnabledSourceEmpty from '@/components/source/NoEnabledSourceEmpty.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
+import SearchStatus from '@/components/search/SearchStatus.vue';
+import SourceLoading from '@/components/search/SourceLoading.vue';
 import MSongBar from '@/components/songbar/MSongBar.vue';
+import NoEnabledSourceEmpty from '@/components/source/NoEnabledSourceEmpty.vue';
 import { router } from '@/router';
 import { useSongStore, useStore } from '@/store';
-import { sleep } from '@/utils';
+import { sameMedia } from '@/utils/shelfIdentity';
 
 const props = defineProps<{
-  search: (value: string) => void;
+  search: (value: string) => Promise<void>;
   recommend: (force?: boolean) => void;
   playlistToPage: (source: SongSource, pageNo: number) => void;
   songToPage: (source: SongSource, pageNo: number) => void;
@@ -36,16 +39,20 @@ const { songSources } = storeToRefs(store);
 const isRefreshing = ref(false);
 async function onRefresh() {
   isRefreshing.value = true;
-  props.search(searchValue.value);
-  await sleep(1000);
-  isRefreshing.value = false;
+  try {
+    await props.search(searchValue.value);
+  }
+  finally {
+    isRefreshing.value = false;
+  }
 }
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col overflow-hidden">
+  <div class="media-page flex h-full w-full flex-col overflow-hidden">
     <MHeader
       v-model:value="searchValue"
+      title="音乐"
       @search="() => search(searchValue)"
       @show-shelf="
         () => {
@@ -53,11 +60,13 @@ async function onRefresh() {
         }
       "
     />
+    <SearchStatus />
+    <SourceLoading kind="song" />
     <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <van-pull-refresh
+      <AppPullRefresh
         v-if="songSources.length"
         v-model="isRefreshing"
-        v-remember-scroll
+        v-remember-scroll data-source-scroll
         :head-height="100"
         class="main min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
         @refresh="onRefresh"
@@ -68,88 +77,65 @@ async function onRefresh() {
           animated
           sticky
           swipeable
-          offset-top="50px"
+          offset-top="56px"
         >
           <van-tab
             v-for="item in songSources.filter((s) => s.playlist || s.songList)"
             :key="`tab${item.item.id}`"
             :title="item.item.name"
-            class="p-2"
+            class="song-source"
           >
-            <div class="">
-              <van-loading v-if="!item.playlist && !item.songList" />
+            <div>
               <van-row
                 v-if="item.playlist && item.playlist.totalPage"
                 justify="space-between"
               >
-                <van-button
-                  :plain="true"
-                  size="small"
-                  @click="() => openBaseUrl(item)"
-                >
-                  歌单
-                </van-button>
+                <button class="media-title flex items-center gap-1" title="打开来源网站" @click="openBaseUrl(item)">
+                  歌单 <van-icon name="share-o" size="14" color="var(--van-text-color-2)" />
+                </button>
                 <MPagination
                   :page-no="item.playlist.page"
                   :page-count="item.playlist.totalPage"
                   :to-page="(page) => playlistToPage(item, page)"
                 />
               </van-row>
-              <HorizonList>
-                <div
-                  v-for="p in item.playlist?.list"
-                  :key="`playlist${p.id}`"
-                  class="relative"
-                >
-                  <MPlaylistCard
-                    :playlist="p"
-                    :click="
-                      () => {
-                        router.push({
-                          name: 'SongPlaylistDetail',
-                          params: {
-                            playlistId: p.id,
-                            sourceId: p.sourceId,
-                          },
-                        });
-                      }
-                    "
-                  />
-                </div>
-              </HorizonList>
+              <MediaGrid v-remember-scroll kind="playlist" horizontal class="py-3" @touchmove.stop>
+                <PosterCard
+                  v-for="p in item.playlist?.list" :key="p.id" kind="playlist" :item="p"
+                  @click="router.push({ name: 'SongPlaylistDetail', params: { playlistId: p.id, sourceId: p.sourceId } })"
+                />
+              </MediaGrid>
               <div class="h-4" />
               <van-row
                 v-if="item.songList && item.songList.totalPage"
                 justify="space-between"
               >
-                <van-button
-                  :plain="true"
-                  size="small"
-                  @click="() => openBaseUrl(item)"
-                >
-                  歌曲
-                </van-button>
+                <button class="media-title flex items-center gap-1" title="打开来源网站" @click="openBaseUrl(item)">
+                  歌曲 <van-icon name="share-o" size="14" color="var(--van-text-color-2)" />
+                </button>
                 <MPagination
                   :page-no="item.songList.page"
                   :page-count="item.songList.totalPage"
                   :to-page="(page) => songToPage(item, page)"
                 />
               </van-row>
-              <ResponsiveGrid2>
+              <MediaGrid kind="song" class="py-3">
                 <template v-for="p in item.songList?.list" :key="`song${p.id}`">
                   <MSongCard
+                    class="media-card"
+                    :cover-size="42"
                     :song="p"
                     :is-playing="songStore.isPlaying"
-                    :is-playing-song="p.id === songStore.playingSong?.id"
+                    :is-playing-song="sameMedia(p, songStore.playingSong)"
                     :play="() => playSong(item, p)"
                     :pause="songStore.onPause"
                   />
                 </template>
-              </ResponsiveGrid2>
+              </MediaGrid>
             </div>
           </van-tab>
         </van-tabs>
-      </van-pull-refresh>
+      </AppPullRefresh>
       <div v-else class="min-h-0 flex-1 overflow-y-auto">
         <NoEnabledSourceEmpty type="song" />
       </div>

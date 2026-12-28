@@ -1,3 +1,7 @@
+@import '../assets/font/alipuhui.css';
+@import './palette.css';
+@import './media.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -18,16 +22,16 @@
     word-break: break-word;
   }
   .active-bg-scale {
-    @apply transform cursor-pointer select-none transition-all duration-150 active:scale-[0.99] active:bg-[var(--van-background)];
+    @apply cursor-pointer select-none;
   }
   .text-button {
-    @apply cursor-pointer select-none border-b-2 border-b-orange-600 text-sm text-[--van-text-color] active:opacity-50;
+    @apply cursor-pointer select-none border-b-2 border-b-[--van-primary-color] text-sm text-[--van-text-color];
   }
   .text-button-2 {
-    @apply cursor-pointer select-none text-[--van-text-color] hover:text-orange-600 active:opacity-50;
+    @apply cursor-pointer select-none text-[--van-text-color];
   }
   .clickable {
-    @apply cursor-pointer opacity-90 active:opacity-100;
+    @apply cursor-pointer;
   }
   .up-shadow {
     @apply [box-shadow:0_-1px_3px_0_rgb(0,0,0,0.1),0_-1px_2px_-1px_rgb(0,0,0,0.1)];
@@ -53,11 +57,6 @@
   .mobile-scrollbar::-webkit-scrollbar-thumb:hover {
     background-color: rgba(110, 110, 110, 0.8);
   }
-}
-
-@font-face {
-  font-family: 'alipuhui';
-  src: url('../assets/font/alipuhui.otf');
 }
 
 * {
@@ -126,9 +125,6 @@ body,
 }
 .van-back-top {
   background-color: transparent !important;
-}
-.van-pull-refresh {
-  overflow-y: auto !important;
 }
 .not-mobile-scrollbar {
   ::-webkit-scrollbar {

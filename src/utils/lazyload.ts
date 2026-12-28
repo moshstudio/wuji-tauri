@@ -63,7 +63,7 @@ async function getImageSrc(
 }
 
 export const lazyloadFilter = {
-  progressive: async (listener: any, options: LazyloadOptions) => {
+  progressive: async (listener: any, _options: LazyloadOptions) => {
     const { src, headers, compress } = JSON.parse(
       listener.el.parentElement.getAttribute('data-src'),
     );

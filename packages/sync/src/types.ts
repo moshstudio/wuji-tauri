@@ -55,7 +55,7 @@ export interface CloudSyncOp {
   deviceId?: string;
 }
 
-export function syncOpKey(op: CloudSyncOp): string {
+export function syncOpKey(op: Pick<SyncPatchConflict, 'type' | 'op' | 'entityId' | 'parentId'>): string {
   return `${op.type}|${op.op}|${op.entityId}|${op.parentId || ''}`;
 }
 
@@ -148,6 +148,7 @@ export interface SyncPatchConflict {
   entityId: string;
   parentId?: string;
   serverUpdatedAt?: number;
+  deleted?: boolean;
   payload?: Record<string, any>;
   mutationId?: string;
   deviceId?: string;

@@ -3,20 +3,22 @@ import type {
   MarketSource,
   MarketSourceContent,
   MarketSourcePermission,
-  PagedMarketSource,
 } from '@wuji-tauri/source-extension';
+import type { SyncPatchConflict } from '@wuji-tauri/sync';
 import type { Announcement } from '@/types/announcement';
 import type { SyncDownloadRecord, SyncUploadItem } from '@/types/cloudSync';
 import type { SyncChangesResponse } from '@/types/cloudSyncChanges';
 import type { CloudSyncOp } from '@/types/cloudSyncOp';
 import type { SyncTypes } from '@/types/sync';
 import type { Feature, MembershipPlan } from '@/types/user';
+import type { MarketPage } from '@/utils/marketFilters';
 import * as os from '@tauri-apps/plugin-os';
 import { useStorageAsync } from '@vueuse/core';
 import { fetch } from '@wuji-tauri/fetch';
 import { plainToClass } from 'class-transformer';
 import { defineStore } from 'pinia';
-import validator from 'validator';
+import isEmail from 'validator/lib/isEmail';
+import matches from 'validator/lib/matches';
 import {
   closeDialog,
   closeNotify,
@@ -35,6 +37,7 @@ import { getDeviceId } from '@/utils/device';
 import {
   isMarketSourceUnavailableMessage,
   parseServerErrorMessage,
+  readMarketSource,
 } from '@/utils/subscribeSourceUpdate';
 import { showVipDialog } from '@/utils/vip';
 import { createKVStore, useDisplayStore } from '.';
@@ -76,7 +79,7 @@ function readResponseMessage(response?: Response): Promise<string> {
 }
 
 function isGenericAuthFailure(message: string): boolean {
-  return /^(unauthorized|unauthenticated)$/i.test(message.trim());
+  return /^(?:unauthorized|unauthenticated)$/i.test(message.trim());
 }
 
 function isUnverifiedAccountMessage(message: string): boolean {
@@ -183,11 +186,18 @@ export const useServerStore = defineStore('serverStore', () => {
     },
   );
 
+  let sessionVersion = 0;
+  watch(() => userInfo.value?._id, () => {
+    sessionVersion++;
+  }, { flush: 'sync' });
+
   const _request = async (
     endpoint: string,
     options: RequestInit & ClientOptions = {},
     authAttempt = false,
   ) => {
+    const version = sessionVersion;
+    const token = accessToken.value;
     const headers = new Headers(options.headers);
     if (!headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
@@ -197,13 +207,14 @@ export const useServerStore = defineStore('serverStore', () => {
       headers.set('Authorization', `Bearer ${accessToken.value}`);
     }
     try {
-      console.log('request', `${API_BASE_URL}${endpoint}`, options);
-
       const response = await fetch(`${API_BASE_URL}${endpoint}`, {
         ...options,
         headers,
       });
 
+      // 会话切换后丢弃旧响应，保留 Response.error() 表示真正的请求失败。
+      if (!authAttempt && ((version !== sessionVersion && endpoint !== 'feature') || (response.status === 401 && token !== accessToken.value)))
+        return undefined;
       if (response.status === 401) {
         const hadAuth = !!(
           accessToken.value && accessToken.value !== 'undefined'
@@ -214,7 +225,7 @@ export const useServerStore = defineStore('serverStore', () => {
         accessToken.value = undefined;
         userInfo.value = null;
       }
-      if (response.ok) {
+      if (response.ok && version === sessionVersion && token === accessToken.value) {
         if (response.headers.has('new-access-token')) {
           accessToken.value = response.headers.get('new-access-token');
         }
@@ -237,8 +248,6 @@ export const useServerStore = defineStore('serverStore', () => {
     }
     else {
       response.text().then(async (data) => {
-        console.warn('server handle error', data);
-
         if (data.trim() === '') {
           showNotify({
             message: '连接服务器失败，请稍后再试。',
@@ -314,6 +323,8 @@ export const useServerStore = defineStore('serverStore', () => {
       accessToken.value && accessToken.value !== 'undefined'
     );
     const response = await _request(endpoint, fetchOptions, authAttempt);
+    if (!response)
+      return errorHandler?.(undefined, {});
     if (response.ok) {
       return await successHandler(response);
     }
@@ -348,10 +359,11 @@ export const useServerStore = defineStore('serverStore', () => {
       async (response) => {
         const json = await response.json();
         userInfo.value = plainToClass(UserInfo, json);
-        console.log('用户信息:', userInfo.value);
         return undefined;
       },
       async (response, context) => {
+        if (!response)
+          return '登录状态已变化';
         if (context?.guestUnauthorized || response?.status === 401) {
           return (await readResponseMessage(response)) || 'Unauthorized';
         }
@@ -409,12 +421,17 @@ export const useServerStore = defineStore('serverStore', () => {
     );
   });
 
+  let announcementRequest = 0;
   const fetchAnnouncements = async (): Promise<void> => {
+    const request = ++announcementRequest;
+    const version = sessionVersion;
     return await sendRequest<void>(
       'announcement/current',
       { silentGuest401: true },
       async (response) => {
-        announcements.value = await response.json();
+        const items = await response.json();
+        if (request === announcementRequest && version === sessionVersion)
+          announcements.value = items;
       },
     );
   };
@@ -430,11 +447,15 @@ export const useServerStore = defineStore('serverStore', () => {
 
   onMounted(() => {
     fetchFeatures();
-    fetchAnnouncements();
+    window.addEventListener('online', () => {
+      void fetchFeatures();
+    });
     setTimeout(() => {
       fetchUserInfo();
     }, 2000);
     setInterval(() => {
+      if (!featureList.value.length)
+        void fetchFeatures();
       fetchUserInfo();
     }, 5 * 60 * 1000);
     setInterval(() => {
@@ -442,18 +463,7 @@ export const useServerStore = defineStore('serverStore', () => {
     }, 1000);
   });
 
-  watch(
-    [
-      accessToken,
-      () => userInfo.value?.vipMembershipPlan?._id,
-      () => userInfo.value?.proMembershipPlan?._id,
-    ],
-    () => {
-      fetchAnnouncements();
-    },
-  );
-
-  const marketSource = ref<PagedMarketSource>();
+  const marketSource = ref<MarketPage>();
   const myMarketSources = ref<MarketSource[]>([]);
   const membershipPlans = ref<MembershipPlan[]>();
   const isVip = computed(() => {
@@ -534,12 +544,12 @@ export const useServerStore = defineStore('serverStore', () => {
     password: string,
     passwordConfirm: string,
   ): Promise<boolean> => {
-    if (!validator.isEmail(email)) {
+    if (!isEmail(email)) {
       showFailToast('邮箱格式错误');
       return false;
     }
     if (
-      !validator.matches(password, /(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/)
+      !matches(password, /(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/)
       || password.length < 6
     ) {
       showFailToast('密码必须包含大小写字母和数字, 且长度不小于6位');
@@ -600,12 +610,12 @@ export const useServerStore = defineStore('serverStore', () => {
   };
 
   const login = async (email: string, password: string): Promise<boolean> => {
-    if (!validator.isEmail(email)) {
+    if (!isEmail(email)) {
       showFailToast('邮箱格式错误');
       return false;
     }
     if (
-      !validator.matches(password, /(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/)
+      !matches(password, /(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/)
       || password.length < 6
     ) {
       showFailToast('密码必须包含大小写字母和数字, 且长度不小于6位');
@@ -621,6 +631,9 @@ export const useServerStore = defineStore('serverStore', () => {
       },
       async (response) => {
         const json = await response.json();
+        if (userInfo.value)
+          userInfo.value = null;
+        sessionVersion++;
         accessToken.value = json.access_token;
         const infoError = await fetchUserInfo({ authAttempt: true });
         if (infoError || !userInfo.value) {
@@ -642,7 +655,7 @@ export const useServerStore = defineStore('serverStore', () => {
   };
 
   const forgetPasswordEmail = async (email: string): Promise<boolean> => {
-    if (!validator.isEmail(email)) {
+    if (!isEmail(email)) {
       showFailToast('邮箱格式错误');
       return false;
     }
@@ -675,8 +688,8 @@ export const useServerStore = defineStore('serverStore', () => {
     );
   };
 
-  const resendVerifyEmail = async (email: string): Promise<boolean> => {
-    if (!validator.isEmail(email)) {
+  async function resendVerifyEmail(email: string): Promise<boolean> {
+    if (!isEmail(email)) {
       showFailToast('邮箱格式错误');
       return false;
     }
@@ -702,7 +715,7 @@ export const useServerStore = defineStore('serverStore', () => {
         return false;
       },
     );
-  };
+  }
 
   const updateUserInfo = async (info: {
     name?: string;
@@ -727,30 +740,19 @@ export const useServerStore = defineStore('serverStore', () => {
     );
   };
 
-  const getMarketSource = async (
-    pageNo: number,
-    sort: string,
-  ): Promise<PagedMarketSource | undefined> => {
-    const query = new URLSearchParams();
-    query.set('page', pageNo.toString());
-    query.set('sortBy', sort);
-    query.set('includeEmpty', 'false');
-    return await sendRequest<PagedMarketSource | undefined>(
-      `source/list` + `?${query.toString()}`,
-      {},
-      async (response) => {
-        const json = await response.json();
-        marketSource.value = json;
-        return json;
-      },
-      async (_response, context) => {
-        if (context?.guestUnauthorized) {
-          showFailToast('请先登录');
-        }
-        return undefined;
-      },
+  const getMarketSource = (params: URLSearchParams, signal: AbortSignal) =>
+    sendRequest<MarketPage>(
+      `source/list?${params}`,
+      { signal, silent: true },
+      async response => response.json(),
     );
-  };
+
+  const getMarketSourceIds = (params: URLSearchParams, signal: AbortSignal) =>
+    sendRequest<string[]>(
+      `source/list/ids?${params}`,
+      { signal, silent: true },
+      async response => response.json(),
+    );
 
   const fetchMarketSourceById = async (
     id: string,
@@ -761,12 +763,12 @@ export const useServerStore = defineStore('serverStore', () => {
     status?: number;
     unavailable?: boolean;
   }> => {
-    type FetchResult = {
+    interface FetchResult {
       source?: MarketSource;
       errorMessage?: string;
       status?: number;
       unavailable?: boolean;
-    };
+    }
     return (
       (await sendRequest<FetchResult>(
         `source/${id}`,
@@ -775,8 +777,8 @@ export const useServerStore = defineStore('serverStore', () => {
           silentGuest401: !!options?.silent,
         },
         async (response) => {
-          const json = await response.json();
-          return { source: json as MarketSource };
+          const source = await readMarketSource(response);
+          return source ? { source } : { unavailable: true };
         },
         async (response) => {
           let errorMessage = '';
@@ -793,7 +795,8 @@ export const useServerStore = defineStore('serverStore', () => {
             status: response?.status,
             unavailable:
               isMarketSourceUnavailableMessage(errorMessage)
-              || response?.status === 400,
+              || response?.status === 400
+              || response?.status === 404,
           };
         },
       )) || {}
@@ -812,22 +815,16 @@ export const useServerStore = defineStore('serverStore', () => {
     MarketSource | undefined
   > => {
     const t = showLoadingToast('获取中');
-    return await sendRequest<MarketSource | undefined>(
-      'source/default',
-      {},
-      async (response) => {
-        t.close();
-        const json = await response.json();
-        return json;
-      },
-      async (_response, context) => {
-        t.close();
-        if (context?.guestUnauthorized) {
-          showFailToast('请先登录');
-        }
-        return undefined;
-      },
-    );
+    try {
+      return await sendRequest(
+        'source/default',
+        { silent: true },
+        readMarketSource,
+      );
+    }
+    finally {
+      t.close();
+    }
   };
 
   const getMyMarketSources = async (): Promise<MarketSource[] | undefined> => {
@@ -1015,12 +1012,12 @@ export const useServerStore = defineStore('serverStore', () => {
 
   const syncToServer = async (
     data: SyncUploadItem[],
-    options: boolean | { incremental?: boolean; silent?: boolean } = false,
+    options: boolean | { incremental?: boolean; silent?: boolean } = true,
   ) => {
     const opts
       = typeof options === 'boolean'
         ? { incremental: options, silent: false }
-        : { incremental: false, silent: false, ...options };
+        : { incremental: options.incremental ?? true, silent: !!options.silent };
     if (!userInfo.value?.email) {
       if (!opts.silent)
         showFailToast('请先登录');
@@ -1082,13 +1079,10 @@ export const useServerStore = defineStore('serverStore', () => {
         body: JSON.stringify(data),
       },
     );
-    if (response.ok) {
-      if (response.headers.has('new-access-token')) {
-        accessToken.value = response.headers.get('new-access-token') || undefined;
-      }
+    if (response?.ok) {
       return { ok: true };
     }
-    if (response.status === 409) {
+    if (response?.status === 409) {
       try {
         const json = await response.json();
         return {
@@ -1111,7 +1105,7 @@ export const useServerStore = defineStore('serverStore', () => {
     ok: boolean;
     applied?: number;
     skipped?: number;
-    conflicts?: any[];
+    conflicts?: SyncPatchConflict[];
     appliedMutationIds?: string[];
   }> => {
     if (!userInfo.value?.email || !hasFeature.value('cloud_sync')) {
@@ -1123,10 +1117,7 @@ export const useServerStore = defineStore('serverStore', () => {
       method: 'POST',
       body: JSON.stringify(ops),
     });
-    if (response.ok) {
-      if (response.headers.has('new-access-token')) {
-        accessToken.value = response.headers.get('new-access-token') || undefined;
-      }
+    if (response?.ok) {
       try {
         const json = await response.json();
         return {
@@ -1138,7 +1129,7 @@ export const useServerStore = defineStore('serverStore', () => {
         };
       }
       catch {
-        return { ok: true };
+        return { ok: false };
       }
     }
     return { ok: false };
@@ -1186,15 +1177,12 @@ export const useServerStore = defineStore('serverStore', () => {
     if (since)
       qs.set('since', since);
     const response = await _request(`sync/download?${qs.toString()}`, {});
-    if (response.ok) {
-      if (response.headers.has('new-access-token')) {
-        accessToken.value = response.headers.get('new-access-token') || undefined;
-      }
+    if (response?.ok) {
       try {
         return (await response.json()) as SyncDownloadRecord[];
       }
       catch {
-        return [];
+        return false;
       }
     }
     return false;
@@ -1213,15 +1201,22 @@ export const useServerStore = defineStore('serverStore', () => {
       method: 'POST',
       body: JSON.stringify({ requests }),
     });
-    if (response.ok) {
-      if (response.headers.has('new-access-token')) {
-        accessToken.value = response.headers.get('new-access-token') || undefined;
-      }
+    if (response?.ok) {
       try {
-        return (await response.json()) as SyncChangesResponse;
+        const { results } = await response.json() as SyncChangesResponse;
+        if (!Array.isArray(results) || results.length !== requests.length)
+          return false;
+        const expected = new Set(requests.map(request => request.type));
+        for (const group of results) {
+          if (!expected.delete(group.type as SyncTypes)
+            || !Array.isArray(group.changes) || typeof group.cursor !== 'string' || !group.cursor) {
+            return false;
+          }
+        }
+        return { results };
       }
       catch {
-        return { results: [] };
+        return false;
       }
     }
     return false;
@@ -1316,6 +1311,7 @@ export const useServerStore = defineStore('serverStore', () => {
     forgetPasswordEmail,
     resendVerifyEmail,
     getMarketSource,
+    getMarketSourceIds,
     getMarketSourceById,
     fetchMarketSourceById,
     getDefaultMarketSource,

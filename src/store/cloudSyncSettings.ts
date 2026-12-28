@@ -46,7 +46,7 @@ const browserStorage = {
 interface PersistedSettings {
   enableCloudSync?: boolean;
   cloudSyncTypes?: Record<SyncTypes, boolean>;
-  historySeeded?: Partial<Record<SyncTypes, boolean>>;
+  initialSyncDone?: Partial<Record<SyncTypes, boolean>>;
   lastSyncAt?: number | null;
   lastSyncError?: string | null;
 }
@@ -55,7 +55,7 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
   let boundUserId: string | undefined;
   const enableCloudSync = ref(true);
   const cloudSyncTypes = ref(defaultCloudSyncTypes());
-  const historySeeded = ref<Partial<Record<SyncTypes, boolean>>>({});
+  const initialSyncDone = ref<Partial<Record<SyncTypes, boolean>>>({});
   const cloudSyncCursors = ref<Partial<Record<SyncTypes, string>>>({});
   const lastSyncAt = ref<number | null>(null);
   const lastSyncError = ref<string | null>(null);
@@ -67,7 +67,7 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
     writeJson(browserStorage, keys.settings, {
       enableCloudSync: enableCloudSync.value,
       cloudSyncTypes: cloudSyncTypes.value,
-      historySeeded: historySeeded.value,
+      initialSyncDone: initialSyncDone.value,
       lastSyncAt: lastSyncAt.value,
       lastSyncError: lastSyncError.value,
     } satisfies PersistedSettings);
@@ -77,7 +77,7 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
   const resetInMemory = () => {
     enableCloudSync.value = true;
     cloudSyncTypes.value = defaultCloudSyncTypes();
-    historySeeded.value = {};
+    initialSyncDone.value = {};
     cloudSyncCursors.value = {};
     lastSyncAt.value = null;
     lastSyncError.value = null;
@@ -92,7 +92,7 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
       ...defaultCloudSyncTypes(),
       ...(settings.cloudSyncTypes || {}),
     };
-    historySeeded.value = { ...(settings.historySeeded || {}) };
+    initialSyncDone.value = { ...(settings.initialSyncDone || {}) };
     lastSyncAt.value = settings.lastSyncAt ?? null;
     lastSyncError.value = settings.lastSyncError ?? null;
     cloudSyncCursors.value = readJson(browserStorage, keys.cursors, {});
@@ -111,16 +111,16 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
   };
 
   watch(
-    [enableCloudSync, cloudSyncTypes, historySeeded, cloudSyncCursors, lastSyncAt, lastSyncError],
+    [enableCloudSync, cloudSyncTypes, initialSyncDone, cloudSyncCursors, lastSyncAt, lastSyncError],
     () => persist(),
     { deep: true },
   );
 
-  const isHistorySeeded = (type: SyncTypes) => !!historySeeded.value[type];
+  const isInitialSyncDone = (type: SyncTypes) => !!initialSyncDone.value[type];
 
-  const markHistorySeeded = (type: SyncTypes) => {
-    historySeeded.value = {
-      ...historySeeded.value,
+  const markInitialSyncDone = (type: SyncTypes) => {
+    initialSyncDone.value = {
+      ...initialSyncDone.value,
       [type]: true,
     };
   };
@@ -189,14 +189,14 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
   return {
     enableCloudSync,
     cloudSyncTypes,
-    historySeeded,
+    initialSyncDone,
     cloudSyncCursors,
     lastSyncAt,
     lastSyncError,
     bindUser,
     isTypeEnabled,
-    isHistorySeeded,
-    markHistorySeeded,
+    isInitialSyncDone,
+    markInitialSyncDone,
     enabledTypes,
     setTypeEnabled,
     setAllTypes,

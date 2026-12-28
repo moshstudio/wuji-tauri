@@ -9,7 +9,6 @@ use rand::{seq::SliceRandom, thread_rng};
 use reqwest::{redirect::Policy, NoProxy};
 use serde::{Deserialize, Serialize};
 use tauri::{
-    async_runtime::Mutex,
     ipc::{Channel, CommandScope, GlobalScope},
     path::BaseDirectory,
     Manager, ResourceId, ResourceTable, Runtime, State, Webview,
@@ -49,40 +48,34 @@ type CancelableResponseResult = Result<reqwest::Response>;
 type CancelableResponseFuture =
     Pin<Box<dyn Future<Output = CancelableResponseResult> + Send + Sync>>;
 
+// 请求、取消通道共用一个资源 ID。取消时移除资源，发送端随之释放。
 struct FetchRequest {
-    fut: Mutex<CancelableResponseFuture>,
-    abort_tx_rid: ResourceId,
-    abort_rx_rid: ResourceId,
+    pending: std::sync::Mutex<Option<(CancelableResponseFuture, Receiver<()>)>>,
+    _cancel: Sender<()>,
 }
 impl tauri::Resource for FetchRequest {}
 
-struct AbortSender(Sender<()>);
-impl tauri::Resource for AbortRecveiver {}
-
-impl AbortSender {
-    fn abort(self) {
-        let _ = self.0.send(());
-    }
+fn register_request(table: &mut ResourceTable, fut: CancelableResponseFuture) -> ResourceId {
+    let (tx, rx) = channel();
+    table.add(FetchRequest {
+        pending: std::sync::Mutex::new(Some((fut, rx))),
+        _cancel: tx,
+    })
 }
 
-struct AbortRecveiver(Receiver<()>);
-impl tauri::Resource for AbortSender {}
-
-trait AddRequest {
-    fn add_request(&mut self, fut: CancelableResponseFuture) -> ResourceId;
+fn begin_request(
+    table: &ResourceTable,
+    rid: ResourceId,
+) -> Result<(CancelableResponseFuture, Receiver<()>)> {
+    let req = table
+        .get::<FetchRequest>(rid)
+        .map_err(|_| Error::RequestCanceled)?;
+    let mut pending = req.pending.lock().map_err(|_| Error::RequestCanceled)?;
+    pending.take().ok_or(Error::RequestCanceled)
 }
 
-impl AddRequest for ResourceTable {
-    fn add_request(&mut self, fut: CancelableResponseFuture) -> ResourceId {
-        let (tx, rx) = channel::<()>();
-        let (tx, rx) = (AbortSender(tx), AbortRecveiver(rx));
-        let req = FetchRequest {
-            fut: Mutex::new(fut),
-            abort_tx_rid: self.add(tx),
-            abort_rx_rid: self.add(rx),
-        };
-        self.add(req)
-    }
+fn release_request(table: &mut ResourceTable, rid: ResourceId) -> bool {
+    table.take::<FetchRequest>(rid).is_ok()
 }
 
 #[derive(Serialize)]
@@ -92,7 +85,7 @@ pub struct FetchResponse {
     status_text: String,
     headers: Vec<(String, String)>,
     url: String,
-    rid: ResourceId,
+    rid: Option<ResourceId>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,6 +223,11 @@ fn build_request(
                 let name = HeaderName::from_str(&h)?;
                 headers.append(name, HeaderValue::from_str(&v)?);
             }
+            let default_policy = proxy.is_none()
+                && !no_proxy.unwrap_or(false)
+                && verify.unwrap_or(true)
+                && max_redirections.unwrap_or(10) == 10
+                && connect_timeout.unwrap_or(15000) == 15000;
             builder = builder.use_rustls_tls();
 
             if !verify.unwrap_or(true) {
@@ -268,7 +266,15 @@ fn build_request(
             // builder = builder.cookie_provider(state.cookies_jar.clone());
             // 暂不使用cookie保存
 
-            let mut request = builder.build()?.request(method.clone(), url_clone);
+            // 仅共享默认连接配置，请求头与代理、证书策略保持隔离。
+            static DEFAULT_CLIENT: once_cell::sync::OnceCell<reqwest::Client> =
+                once_cell::sync::OnceCell::new();
+            let client = if default_policy {
+                DEFAULT_CLIENT.get_or_try_init(|| builder.build())?.clone()
+            } else {
+                builder.build()?
+            };
+            let mut request = client.request(method.clone(), url_clone);
 
             // POST and PUT requests should always have a 0 length content-length,
             // if there is no body. https://fetch.spec.whatwg.org/#http-network-or-cache-fetch
@@ -335,104 +341,37 @@ fn build_request(
 #[tauri::command]
 pub async fn fetch<R: Runtime>(
     webview: Webview<R>,
-    state: State<'_, Http>,
+    _state: State<'_, Http>,
     client_config: ClientConfig,
     _command_scope: CommandScope<Entry>,
     _global_scope: GlobalScope<Entry>,
 ) -> crate::fetch_plugin::Result<ResourceId> {
-    let url_clone = client_config.url.clone();
-    let scheme = url_clone.scheme();
-    match scheme {
-        "http" | "https" => {
-            let builder = reqwest::ClientBuilder::new();
-            let request = build_request(builder, client_config)?;
-
-            // let fut = async move {
-            //     let mut redirect_history = Vec::new();
-            //     let response = request.send().await.map_err(Into::into)?;
-            //     if let Some(redirect_url) = response.url().to_string() {
-            //         redirect_history.push(redirect_url);
-            //     }
-            //     Ok((response, redirect_history))
-            // };
-            let fut = async move { request.send().await.map_err(Into::into) };
-
-            let mut resources_table = webview.resources_table();
-            let rid = resources_table.add_request(Box::pin(fut));
-
-            Ok(rid)
-        }
-        "data" => {
-            // let data_url =
-            //     data_url::DataUrl::process(url.as_str()).map_err(|_| Error::DataUrlError)?;
-            // let (body, _) = data_url
-            //     .decode_to_vec()
-            //     .map_err(|_| Error::DataUrlDecodeError)?;
-
-            // let response = http::Response::builder()
-            //     .status(StatusCode::OK)
-            //     .header(header::CONTENT_TYPE, data_url.mime_type().to_string())
-            //     .body(reqwest::Body::from(body))?;
-
-            // let fut = async move { Ok(reqwest::Response::from(response)) };
-            // let mut resources_table = webview.resources_table();
-            // let rid = resources_table.add_request(Box::pin(fut));
-            // Ok(rid)
-            Ok(1)
-        }
-        _ => Err(Error::SchemeNotSupport(scheme.to_string())),
-    }
+    let request = build_request(reqwest::ClientBuilder::new(), client_config)?;
+    let fut = async move { request.send().await.map_err(Into::into) };
+    Ok(register_request(
+        &mut webview.resources_table(),
+        Box::pin(fut),
+    ))
 }
 
 #[tauri::command]
-pub fn fetch_cancel<R: Runtime>(
-    webview: Webview<R>,
-    rid: ResourceId,
-) -> crate::fetch_plugin::Result<()> {
-    let mut resources_table = webview.resources_table();
-    let req = resources_table.get::<FetchRequest>(rid)?;
-    let abort_tx = resources_table.take::<AbortSender>(req.abort_tx_rid)?;
-    if let Some(abort_tx) = Arc::into_inner(abort_tx) {
-        abort_tx.abort();
-    }
+pub fn fetch_cancel<R: Runtime>(webview: Webview<R>, rid: ResourceId) -> Result<()> {
+    release_request(&mut webview.resources_table(), rid);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn fetch_send<R: Runtime>(
-    webview: Webview<R>,
-    rid: ResourceId,
-) -> crate::fetch_plugin::Result<FetchResponse> {
-    let (req, abort_rx) = {
-        let mut resources_table = webview.resources_table();
-        let req = resources_table.get::<FetchRequest>(rid)?;
-        let abort_rx = resources_table.take::<AbortRecveiver>(req.abort_rx_rid)?;
-        (req, abort_rx)
+pub async fn fetch_send<R: Runtime>(webview: Webview<R>, rid: ResourceId) -> Result<FetchResponse> {
+    let (fut, cancel) = begin_request(&webview.resources_table(), rid)?;
+    let result = tokio::select! {
+        result = fut => result,
+        _ = cancel => Err(Error::RequestCanceled),
     };
-
-    let Some(abort_rx) = Arc::into_inner(abort_rx) else {
+    // 在解析响应头之前回收，覆盖网络异常、无正文和头部解析失败。
+    if !release_request(&mut webview.resources_table(), rid) {
         return Err(Error::RequestCanceled);
-    };
-
-    let mut fut = req.fut.lock().await;
-
-    let res = tokio::select! {
-        res = fut.as_mut() => {
-            match res {
-                Ok(res) => res,
-                Err(e) => {
-                    eprintln!("Request failed: {:?}", e);
-                    return Err(e.into());
-                }
-            }
-        },
-        _ = abort_rx.0 => {
-            let mut resources_table = webview.resources_table();
-            resources_table.close(rid)?;
-            return Err(Error::RequestCanceled);
-        }
-    };
-
+    }
+    let res = result?;
     let status = res.status();
     let url = res.url().to_string();
     let mut headers = Vec::new();
@@ -444,7 +383,10 @@ pub async fn fetch_send<R: Runtime>(
     }
 
     let mut resources_table = webview.resources_table();
-    let rid = resources_table.add(ReqwestResponse(res));
+    let rid = match status.as_u16() {
+        101 | 103 | 204 | 205 | 304 => None,
+        _ => Some(resources_table.add(ReqwestResponse(res))),
+    };
 
     Ok(FetchResponse {
         status: status.as_u16(),
@@ -564,4 +506,24 @@ pub async fn fetch_and_save<R: Runtime>(
     tokio::fs::write(&full_path, &bytes).await?;
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn request_resources_are_released_before_or_during_send() {
+        let mut table = ResourceTable::default();
+        let rid = register_request(&mut table, Box::pin(std::future::pending()));
+        assert!(release_request(&mut table, rid));
+        assert!(begin_request(&table, rid).is_err());
+        let rid = register_request(&mut table, Box::pin(std::future::pending()));
+        let (_, cancel) = begin_request(&table, rid).unwrap();
+        assert!(begin_request(&table, rid).is_err());
+        assert!(release_request(&mut table, rid));
+        assert!(cancel.await.is_err());
+        assert!(!release_request(&mut table, rid));
+        assert_eq!(table.names().count(), 0);
+    }
 }

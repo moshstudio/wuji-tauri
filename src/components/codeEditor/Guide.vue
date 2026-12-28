@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import hljs from 'highlight.js';
+import hljs from 'highlight.js/lib/core';
 import css from 'highlight.js/lib/languages/css';
 import javascript from 'highlight.js/lib/languages/javascript';
+import plaintext from 'highlight.js/lib/languages/plaintext';
 import typescript from 'highlight.js/lib/languages/typescript';
 import html from 'highlight.js/lib/languages/xml';
 import { Marked } from 'marked';
@@ -15,6 +16,7 @@ const props = withDefaults(defineProps<Props>(), {
   title: '详情',
   width: '50%',
 });
+hljs.registerLanguage('plaintext', plaintext);
 hljs.registerLanguage('javascript', javascript);
 hljs.registerLanguage('typescript', typescript);
 hljs.registerLanguage('css', css);

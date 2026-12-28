@@ -2,7 +2,7 @@ import type { PendingQueue } from './queue';
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test'; // eslint-disable-line test/no-import-node-test -- 仓库测试用 node:test，未安装 vitest
 import { resetEntityTsForTests } from './clock';
-import { createPendingQueue } from './queue';
+import { createPendingQueue, resolvePatchReceipt } from './queue';
 import { createMemoryStorage, LEGACY_PENDING_KEY, syncSessionKeys } from './session';
 import { SyncTypes } from './types';
 
@@ -249,7 +249,87 @@ describe('pending queue', () => {
     });
     const { queue: q } = makeQueue({ storage, userId: 'user-a' });
     assert.equal(q.peekPendingOps()[0].entityId, 'legacy');
+    const mutationId = q.peekPendingOps()[0].clientMutationId;
+    assert.ok(mutationId);
+    assert.equal(makeQueue({ storage }).queue.peekPendingOps()[0].clientMutationId, mutationId);
     assert.equal(storage.getItem(LEGACY_PENDING_KEY), null);
     assert.ok(storage.getItem(syncSessionKeys('user-a').pending));
+  });
+});
+
+it('persists a nested history batch once and restores all mutations', () => {
+  const storage = createMemoryStorage();
+  const save = storage.setItem.bind(storage);
+  let writes = 0;
+  let dirty = 0;
+  const queue = createPendingQueue({
+    storage,
+    getDeviceId: () => 'test-device',
+    randomId: () => 'test-id',
+    onDirty: () => dirty++,
+  });
+  queue.bindUser('user-a');
+  storage.setItem = (key, value) => {
+    writes++;
+    save(key, value);
+  };
+  queue.batchEnqueue(() => {
+    for (let i = 0; i < 500; i++) {
+      queue.batchEnqueue(() => queue.enqueueOp({
+        type: SyncTypes.BookHistory,
+        op: 'upsertItem',
+        entityId: String(i),
+        clientUpdatedAt: i + 1,
+      }));
+    }
+  });
+  assert.equal(writes, 1);
+  assert.equal(dirty, 1);
+  assert.equal(makeQueue({ storage }).queue.peekPendingOps().length, 500);
+});
+
+describe('patch acknowledgements', () => {
+  const op = {
+    type: SyncTypes.BookShelf,
+    op: 'upsertItem' as const,
+    entityId: 'book',
+    parentId: 'shelf',
+    clientUpdatedAt: 1,
+    clientMutationId: 'first',
+  };
+
+  it('keeps the original operation for retry after incomplete or unrelated responses', () => {
+    const ack = { applied: 1, skipped: 0 };
+    for (const result of [
+      {},
+      { applied: 0, skipped: 0 },
+      { ...ack, appliedMutationIds: ['other'] },
+      { ...ack, appliedMutationIds: [] },
+      { applied: 0, skipped: 1 },
+      { applied: 0, skipped: 1, conflicts: [{ ...op, deleted: true, mutationId: 'other' }] },
+    ]) {
+      assert.equal(resolvePatchReceipt([op], result), undefined);
+    }
+  });
+
+  it('accepts legacy counts only when every skipped item has a matching conflict', () => {
+    const conflict = { ...op, deleted: true, serverUpdatedAt: 2 };
+    const applied = { ...op, entityId: 'other', clientMutationId: 'second' };
+    const result = { applied: 1, skipped: 1, conflicts: [conflict] };
+    const batch = [op, applied];
+    assert.equal(resolvePatchReceipt(batch, result)?.ids.size, 2);
+    assert.equal(resolvePatchReceipt(batch, { ...result, appliedMutationIds: ['first'] }), undefined);
+    assert.equal(resolvePatchReceipt(batch, { ...result, appliedMutationIds: ['second'] })?.ids.size, 2);
+  });
+
+  it('does not clear a newer edit when the previous request settles', () => {
+    const { queue } = makeQueue();
+    queue.enqueueOp(op);
+    const sent = queue.snapshotPendingOps();
+    queue.enqueueOp({ ...op, clientUpdatedAt: 2, clientMutationId: 'new' });
+    const ack = resolvePatchReceipt(sent, { applied: 1, skipped: 0, appliedMutationIds: ['first'] });
+    assert.ok(ack);
+    queue.ackMutationIds([...ack.ids]);
+    assert.equal(queue.peekPendingOps()[0].clientMutationId, 'new');
   });
 });

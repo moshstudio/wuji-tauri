@@ -7,9 +7,9 @@ import type { ComicSource } from '@/types';
 import { WComicCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { ref, watch } from 'vue';
+import MediaGrid from '@/components/grid/MediaGrid.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
 import { useDisplayStore } from '@/store';
-import ResponsiveGrid2 from '../grid/ResponsiveGrid2.vue';
 
 const props = defineProps<{
   source: ComicSource;
@@ -125,14 +125,14 @@ watch(
       >
         暂无数据
       </div>
-      <ResponsiveGrid2 v-else>
+      <MediaGrid v-else kind="list">
         <WComicCard
           v-for="(comic, comicIndex) in item.list"
           :key="source.item.id + comicIndex.toString() + comic.id"
           :comic="comic"
           :click="toDetail"
         />
-      </ResponsiveGrid2>
+      </MediaGrid>
       <van-row
         v-if="
           (paginationPosition === 'bottom' || paginationPosition === 'both')
@@ -173,14 +173,14 @@ watch(
     >
       暂无数据
     </div>
-    <ResponsiveGrid2 v-else>
-      <template
+    <MediaGrid v-else kind="list">
+      <WComicCard
         v-for="(comic, comicIndex) in source.list.list"
         :key="source.item.id + comicIndex.toString() + comic.id"
-      >
-        <WComicCard :comic="comic" :click="toDetail" />
-      </template>
-    </ResponsiveGrid2>
+        :comic="comic"
+        :click="toDetail"
+      />
+    </MediaGrid>
     <van-row
       v-if="
         (paginationPosition === 'bottom' || paginationPosition === 'both')

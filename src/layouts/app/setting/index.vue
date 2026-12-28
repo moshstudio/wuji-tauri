@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import WNavbar from '@/components/header/WNavbar.vue';
-import { useDisplayStore } from '@/store';
+import { computed, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import ManagementPage from '@/components/ManagementPage.vue';
+import { useDisplayStore, useSettingStore } from '@/store';
 
 defineProps<{
   clearCache: () => void;
@@ -33,158 +34,159 @@ const closeAction = defineModel<'close' | 'minimize'>('closeAction', {
   default: 'close',
 });
 
+const router = useRouter();
 const displayStore = useDisplayStore();
-const showPaginationSheet = ref(false);
-const showCloseActionSheet = ref(false);
+const settings = useSettingStore();
+type Menu = 'startup' | 'pagination' | 'close';
+const menu = ref<Menu>('startup');
+const menuVisible = ref(false);
+function openMenu(name: Menu) {
+  menu.value = name;
+  menuVisible.value = true;
+}
+const titles = { startup: '启动页面', pagination: '换页按钮位置', close: '关闭窗口时' };
+const startOptions = computed(() => [
+  { name: '上次打开的页面', value: 'last' },
+  ...displayStore.tabBarPages.filter(p => p.enable)
+    .map(p => ({ name: p.chineseName, value: p.name })),
+]);
+const pagination = [
+  { name: '列表上方', value: 'top' },
+  { name: '列表下方', value: 'bottom' },
+  { name: '列表上下方', value: 'both' },
+] as const;
+const closeOptions = [
+  { name: '关闭应用', value: 'close' },
+  { name: '最小化到托盘', value: 'minimize' },
+] as const;
+const choices = computed(() => {
+  switch (menu.value) {
+    case 'startup':
+      return startOptions.value.map(item => ({
+        ...item,
+        active: item.value === settings.startupPage,
+        choose: () => settings.startupPage = item.value,
+      }));
+    case 'pagination':
+      return pagination.map(item => ({
+        ...item,
+        active: item.value === paginationPosition.value,
+        choose: () => paginationPosition.value = item.value,
+      }));
+    default:
+      return closeOptions.map(item => ({
+        ...item,
+        active: item.value === closeAction.value,
+        choose: () => closeAction.value = item.value,
+      }));
+  }
+});
 </script>
 
 <template>
-  <div class="relative flex h-full flex-col overflow-hidden">
-    <WNavbar title="设置" />
-    <div
-      class="flex w-full flex-grow min-h-0 flex-col items-center overflow-y-auto overflow-x-hidden bg-[--van-background]"
-    >
-      <div class="w-full max-w-3xl flex flex-col p-4 px-4">
-        <van-cell-group inset title="基础设置">
-          <van-cell
-            center
-            title="深色模式"
-            is-link
-            @click="() => (isDark = !isDark)"
-          >
+  <ManagementPage v-remember-scroll="'.overflow-y-auto'" title="设置">
+    <div class="settings media-options">
+      <div>
+        <van-cell-group title="外观与布局">
+          <van-cell center title="深色模式" clickable @click="isDark = !isDark">
             <template #right-icon>
-              <van-switch v-model="isDark" @click.stop />
+              <van-switch v-model="isDark" aria-label="深色模式" @click.stop />
             </template>
           </van-cell>
           <van-cell
-            center
-            title="首页显示历史记录"
-            is-link
-            @click="() => (showHistory = !showHistory)"
-          >
-            <template #right-icon>
-              <van-switch v-model="showHistory" @click.stop />
-            </template>
-          </van-cell>
+            title="启动页面" is-link :value="startOptions.find(o => o.value === settings.startupPage)?.name || '上次打开的页面'"
+            @click="openMenu('startup')"
+          />
+          <van-cell
+            title="换页按钮位置" is-link :value="pagination.find(o => o.value === paginationPosition)?.name"
+            @click="openMenu('pagination')"
+          />
         </van-cell-group>
-
-        <van-cell-group inset title="功能设置">
-          <van-cell
-            center
-            title="音乐自动切换源"
-            is-link
-            @click="() => (songAutoSwitchSource = !songAutoSwitchSource)"
-          >
+        <van-cell-group title="浏览历史">
+          <van-cell center title="记录阅读和观看历史" label="关闭后不再新增历史，仍保存收藏进度" clickable @click="settings.recordHistory = !settings.recordHistory">
             <template #right-icon>
-              <van-switch v-model="songAutoSwitchSource" @click.stop />
+              <van-switch v-model="settings.recordHistory" aria-label="记录阅读和观看历史" @click.stop />
             </template>
           </van-cell>
-          <van-cell
-            center
-            title="自动更新订阅源"
-            is-link
-            @click="
-              () => (autoUpdateSubscribeSource = !autoUpdateSubscribeSource)
-            "
-          >
+          <van-cell center title="显示浏览历史和“接着看”" clickable @click="showHistory = !showHistory">
             <template #right-icon>
-              <van-switch v-model="autoUpdateSubscribeSource" @click.stop />
+              <van-switch v-model="showHistory" aria-label="显示历史和继续上次" @click.stop />
             </template>
           </van-cell>
-          <van-cell
-            center
-            title="换页按钮位置"
-            is-link
-            @click="showPaginationSheet = true"
-          >
-            <template #value>
-              <div class="text-[var(--van-gray-6)]">
-                {{
-                  paginationPosition === 'top'
-                    ? '列表上方'
-                    : paginationPosition === 'bottom'
-                      ? '列表下方'
-                      : '列表上下方'
-                }}
-              </div>
-            </template>
-          </van-cell>
+          <van-cell v-if="showHistory" title="管理浏览历史" is-link @click="router.push({ name: 'ActivityHistory' })" />
         </van-cell-group>
-
-        <van-cell-group v-if="displayStore.isWindows" inset title="系统设置">
-          <van-cell
-            center
-            title="开机自启"
-            is-link
-            @click="() => (enableAutostart = !enableAutostart)"
-          >
+      </div>
+      <div>
+        <van-cell-group title="播放与订阅">
+          <van-cell center title="音乐自动切换源" clickable @click="songAutoSwitchSource = !songAutoSwitchSource">
             <template #right-icon>
-              <van-switch v-model="enableAutostart" @click.stop />
+              <van-switch v-model="songAutoSwitchSource" aria-label="音乐自动切换源" @click.stop />
+            </template>
+          </van-cell>
+          <van-cell center title="自动跳过疑似试听音源" label="仍可在播放页手动选择试听" clickable @click="settings.songSkipTrials = !settings.songSkipTrials">
+            <template #right-icon>
+              <van-switch v-model="settings.songSkipTrials" aria-label="自动跳过疑似试听音源" @click.stop />
+            </template>
+          </van-cell>
+          <van-cell center title="记住手动选择的音源" label="下次播放同一首歌时优先使用" clickable @click="settings.songRememberSource = !settings.songRememberSource">
+            <template #right-icon>
+              <van-switch v-model="settings.songRememberSource" aria-label="记住手动选择的音源" @click.stop />
+            </template>
+          </van-cell>
+          <van-cell center title="自动更新订阅源" clickable @click="autoUpdateSubscribeSource = !autoUpdateSubscribeSource">
+            <template #right-icon>
+              <van-switch v-model="autoUpdateSubscribeSource" aria-label="自动更新订阅源" @click.stop />
+            </template>
+          </van-cell>
+          <van-cell title="管理订阅源" is-link @click="router.push({ name: 'SourceManage' })" />
+        </van-cell-group>
+        <van-cell-group v-if="displayStore.isWindows" title="系统">
+          <van-cell center title="开机自启" clickable @click="enableAutostart = !enableAutostart">
+            <template #right-icon>
+              <van-switch v-model="enableAutostart" aria-label="开机自启" @click.stop />
             </template>
           </van-cell>
           <van-cell
-            center
-            title="关闭窗口时"
-            is-link
-            @click="showCloseActionSheet = true"
-          >
-            <template #value>
-              <div class="text-[var(--van-gray-6)]">
-                {{ closeAction === 'close' ? '关闭应用' : '最小化到托盘' }}
-              </div>
-            </template>
-          </van-cell>
+            title="关闭窗口时" is-link :value="closeOptions.find(o => o.value === closeAction)?.name"
+            @click="openMenu('close')"
+          />
         </van-cell-group>
-
-        <van-cell-group inset title="数据管理">
-          <van-cell center title="清除缓存" is-link @click="clearCache" />
-          <van-cell center is-link @click="clearData">
+        <van-cell-group title="存储与数据">
+          <van-cell title="下载管理" is-link @click="router.push({ name: 'DownloadManager' })" />
+          <van-cell title="管理缓存" is-link @click="clearCache" />
+          <van-cell is-link @click="clearData">
             <template #title>
-              <p class="text-red-500">
-                清空数据
-              </p>
+              <span class="text-[--van-danger-color]">清空本地数据</span>
             </template>
           </van-cell>
         </van-cell-group>
       </div>
     </div>
-  </div>
+  </ManagementPage>
   <van-action-sheet
-    v-model:show="showPaginationSheet"
-    :actions="[
-      { name: '列表上方' },
-      { name: '列表下方' },
-      { name: '列表上下方' },
-    ]"
-    cancel-text="取消"
-    @select="
-      (item: any) => {
-        if (item.name === '列表上方') paginationPosition = 'top';
-        else if (item.name === '列表下方') paginationPosition = 'bottom';
-        else paginationPosition = 'both';
-        showPaginationSheet = false;
-      }
-    "
-  />
-  <van-action-sheet
-    v-model:show="showCloseActionSheet"
-    :actions="[{ name: '关闭应用' }, { name: '最小化到托盘' }]"
-    cancel-text="取消"
-    @select="
-      (item: any) => {
-        if (item.name === '关闭应用') closeAction = 'close';
-        else closeAction = 'minimize';
-        showCloseActionSheet = false;
-      }
-    "
-  />
+    v-model:show="menuVisible" class="media-sheet" :title="titles[menu]" cancel-text="取消"
+    teleport="body"
+  >
+    <van-cell
+      v-for="item in choices" :key="item.value" clickable :title="item.name"
+      :title-style="{ color: item.active ? 'var(--van-primary-color)' : undefined }"
+      :aria-pressed="item.active" @click="item.choose(); menuVisible = false"
+    >
+      <template v-if="item.active" #right-icon>
+        <van-icon name="success" color="var(--van-primary-color)" class="self-center" />
+      </template>
+    </van-cell>
+  </van-action-sheet>
 </template>
 
-<style scoped lang="less">
-:deep(.van-cell-group__title) {
-  padding: 12px 16px 8px;
-  font-size: 13px;
-  line-height: 1;
-  color: var(--van-text-color-2);
+<style scoped>
+.settings {
+  --van-cell-horizontal-padding: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+  gap: var(--media-gap) 56px;
+  max-width: 960px;
 }
+.settings :deep(.van-cell-group__title) { color: var(--van-text-color); padding: var(--media-gap) 0 var(--media-space); font-size: var(--media-title-size); font-weight: 600; }
+.settings :deep(.van-cell-group__title:first-child) { padding-top: 2px; }
+.settings :deep(.van-cell-group) { border-bottom: none; }
 </style>

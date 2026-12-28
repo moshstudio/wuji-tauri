@@ -1,216 +1,171 @@
 <script setup lang="ts">
 import type { SubscribeItem, SubscribeSource } from '@/types';
-import { Icon } from '@iconify/vue';
-import { SubscribeSourceCard } from '@wuji-tauri/components';
-import { ref } from 'vue';
-import MNavBar from '@/components/header/MNavBar.vue';
+import { getSourceTypeTheme } from '@wuji-tauri/components';
+import { computed, onDeactivated, ref, watch } from 'vue';
+import CompactDropdown from '@/components/CompactDropdown.vue';
+import ContentState from '@/components/ContentState.vue';
+import ManagementPage from '@/components/ManagementPage.vue';
 import { router } from '@/router';
 import { useServerStore } from '@/store';
+import { sourceStatus } from '@/utils/sourceHealth';
 
-withDefaults(
-  defineProps<{
-    sources: SubscribeSource[];
-    sourceDisabled: (source: SubscribeSource) => boolean;
-    enableSource: (source: SubscribeSource, enable: boolean) => void;
-    enableAllSources: () => void;
-    disableAllSources: () => void;
-    enableItem: (
-      source: SubscribeSource,
-      item: SubscribeItem,
-      enable: boolean,
-    ) => void;
-    importSource: () => void;
-    updateSources: (source?: SubscribeSource) => void;
-    removeSource: (source: SubscribeSource) => void;
-    isLocalSource: (source: SubscribeSource) => boolean;
-    updateItem: (source: SubscribeSource, item: SubscribeItem) => void;
-    removeItem: (source: SubscribeSource, item: SubscribeItem) => void;
-  }>(),
-  {},
-);
+const props = defineProps<{
+  sources: SubscribeSource[];
+  sourceDisabled: (source: SubscribeSource) => boolean;
+  enableSource: (source: SubscribeSource, enable: boolean) => void;
+  enableAllSources: () => void;
+  disableAllSources: () => void;
+  enableItem: (
+    source: SubscribeSource,
+    item: SubscribeItem,
+    enable: boolean,
+  ) => void;
+  importSource: () => void;
+  updateSources: (source?: SubscribeSource) => void;
+  removeSource: (source: SubscribeSource) => void;
+  isLocalSource: (source: SubscribeSource) => boolean;
+  updateItem: (source: SubscribeSource, item: SubscribeItem) => void;
+  removeItem: (source: SubscribeSource, item: SubscribeItem) => void;
+}>();
 
 const serverStore = useServerStore();
-const expandedGroups = ref<Record<string, boolean>>({});
-
-function toggleGroup(id: string) {
-  expandedGroups.value[id] = !expandedGroups.value[id];
+const query = ref('');
+const state = ref('');
+const filters = [
+  { text: '全部状态', value: '' },
+  { text: '已启用', value: 'on' },
+  { text: '已禁用', value: 'off' },
+];
+const expanded = ref(new Set<string>());
+const collapsed = ref(new Set<string>());
+const filtering = computed(() => !!(query.value.trim() || state.value));
+watch([query, state], () => collapsed.value.clear());
+const groups = computed(() => {
+  const text = query.value.trim().toLowerCase();
+  return props.sources.map((source) => {
+    const { name, id, urls } = source.detail;
+    const matched = name?.toLowerCase().includes(text) || !text;
+    const items = urls.filter(item =>
+      (matched || [item.name, item.id, getSourceTypeTheme(item.type).label].some(v => v?.toLowerCase().includes(text)))
+      && (!state.value || (state.value === 'off') === !!(source.disable || item.disable)));
+    const enabled = source.disable ? 0 : urls.filter(item => !item.disable).length;
+    const open = filtering.value ? !collapsed.value.has(id) : expanded.value.has(id);
+    return { source, id, name, items, enabled, total: urls.length, open, matched };
+  }).filter(group => group.items.length || (!state.value && group.matched));
+});
+function toggle(id: string) {
+  const set = filtering.value ? collapsed.value : expanded.value;
+  if (set.has(id))
+    set.delete(id);
+  else
+    set.add(id);
+}
+function reset() {
+  query.value = '';
+  state.value = '';
 }
 
-function getSourceStats(source: SubscribeSource) {
-  const total = source.detail.urls.length;
-  const disabled = source.detail.urls.filter(item => item.disable).length;
-  return {
-    total,
-    disabled,
-    enabled: total - disabled,
-  };
+const showMenu = ref(false);
+const groupId = ref<string>();
+const selected = computed(() => props.sources.find(source => source.detail.id === groupId.value));
+function menu(id?: string) {
+  groupId.value = id;
+  showMenu.value = true;
 }
+const actions = computed(() => {
+  const source = selected.value;
+  if (source) {
+    return [
+      { name: '更新此订阅', run: () => props.updateSources(source) },
+      { name: '删除此订阅', color: 'var(--van-danger-color)', run: () => props.removeSource(source) },
+    ];
+  }
+  if (groupId.value !== undefined)
+    return [];
+  return [
+    { name: '更新全部订阅', run: () => props.updateSources() },
+    { name: '启用所有订阅源', run: props.enableAllSources },
+    { name: '禁用所有订阅源', color: 'var(--van-danger-color)', run: props.disableAllSources },
+  ];
+});
+onDeactivated(() => showMenu.value = false);
 </script>
 
 <template>
-  <div class="relative flex h-full w-full flex-col">
-    <MNavBar title="管理订阅源" />
-    <div
-      class="flex w-full flex-grow flex-col overflow-y-auto bg-[--van-background] p-2"
-    >
-      <div class="flex flex-wrap items-center gap-2 p-2">
-        <van-button
-          size="small"
-          type="primary"
-          plain
-          @click="() => updateSources()"
-        >
-          更新订阅源
-        </van-button>
-        <van-button
-          size="small"
-          type="success"
-          plain
-          @click="
-            () => {
-              router.push({ name: 'SourceMarket' });
-            }
-          "
-        >
+  <ManagementPage title="管理订阅源" right-text="导入" :reset-on="JSON.stringify([query, state])" @action="importSource">
+    <template #tools>
+      <div class="flex flex-wrap items-center gap-1 py-2">
+        <span class="media-count mr-auto">{{ filtering ? '匹配 ' : '' }}{{ groups.length }} 个订阅</span>
+        <button class="media-action" @click="router.push({ name: 'SourceMarket' })">
           订阅源市场
-        </van-button>
-        <van-button size="small" type="default" plain @click="importSource">
-          导入订阅源
-        </van-button>
-        <div class="flex shrink-0 flex-nowrap items-center gap-2">
-          <van-button
-            size="small"
-            type="success"
-            plain
-            :disabled="!sources.length"
-            @click="enableAllSources"
-          >
-            全部启用
-          </van-button>
-          <van-button
-            size="small"
-            type="warning"
-            plain
-            :disabled="!sources.length"
-            @click="disableAllSources"
-          >
-            全部禁用
-          </van-button>
-        </div>
+        </button>
+        <button class="media-action" @click="router.push({ name: 'SourceCheck' })">
+          检测
+        </button>
+        <button class="media-action" :disabled="!sources.length" @click="menu()">
+          批量
+        </button>
       </div>
-      <van-cell-group
-        v-for="source in sources"
-        :key="source.detail.id"
-        inset
-        class="flex-shrink-0 overflow-hidden"
-      >
-        <template #title>
-          <div
-            class="van-haptics-feedback flex items-center justify-between"
-            @click="toggleGroup(source.detail.id)"
-          >
-            <div class="flex flex-col">
-              <div class="flex-grow">
-                {{ source.detail.name }}
-              </div>
-              <div class="text-xs text-gray-500">
-                {{ getSourceStats(source).enabled }}启用 /
-                {{ getSourceStats(source).disabled }}禁用
-              </div>
-            </div>
-            <div class="flex items-center gap-3">
-              <div
-                class="van-haptics-feedback rounded bg-blue-500 p-1 text-white"
-                @click.stop="() => updateSources(source)"
-              >
-                <Icon icon="dashicons:update-alt" width="16" height="16" />
-              </div>
-              <div
-                class="van-haptics-feedback rounded p-1 text-white"
-                :class="sourceDisabled(source) ? 'bg-gray-400' : 'bg-green-500'"
-                @click.stop="
-                  () => enableSource(source, !sourceDisabled(source))
-                "
-              >
-                <Icon
-                  :icon="
-                    sourceDisabled(source)
-                      ? 'lsicon:disable-outline'
-                      : 'mdi:success'
-                  "
-                  width="16"
-                  height="16"
-                />
-              </div>
-              <div
-                class="van-haptics-feedback rounded bg-red-500 p-1 text-white"
-                @click.stop="removeSource(source)"
-              >
-                <Icon icon="mdi:delete-outline" width="16" height="16" />
-              </div>
-              <Icon
-                icon="mdi:chevron-down"
-                width="20"
-                height="20"
-                class="transition-transform duration-300"
-                :class="{ 'rotate-180': expandedGroups[source.detail.id] }"
+      <div class="flex items-center gap-2">
+        <van-search v-model="query" class="flex-1" aria-label="搜索订阅源" placeholder="订阅、源名称或类型" />
+        <CompactDropdown v-model="state" class="h-9 w-24 bg-[--media-field]" label="启用状态" :options="filters" />
+      </div>
+    </template>
+    <ContentState v-if="!sources.length" icon="apps-o" title="暂无订阅源" action="前往订阅源市场" @action="router.push({ name: 'SourceMarket' })" />
+    <ContentState v-else-if="!groups.length" title="没有匹配的订阅源" action="重置筛选" @action="reset" />
+    <div v-else class="grid grid-cols-1">
+      <section v-for="{ id, source, name, items, enabled, total, open } in groups" :key="id" class="border-b border-[--van-border-color]">
+        <header class="flex items-center gap-2">
+          <button class="flex min-w-0 flex-1 items-center gap-2 py-3 text-left" :aria-expanded="open" @click="toggle(id)">
+            <van-icon :name="open ? 'arrow-down' : 'arrow'" color="var(--van-text-color-2)" />
+            <span class="min-w-0">
+              <span class="media-item-title block truncate" :title="name">{{ name }}</span>
+              <span class="media-count mt-1 block">已启用 {{ enabled }} / {{ total }}{{ filtering ? ` · 匹配 ${items.length} 项` : '' }}</span>
+            </span>
+          </button>
+          <van-switch
+            v-if="items.length === total" :model-value="!sourceDisabled(source)" :disabled="!total" :aria-label="`整组启用或禁用 ${name}`"
+            @update:model-value="value => enableSource(source, value)"
+          />
+          <button class="media-action" :aria-label="`管理 ${name}`" @click="menu(id)">
+            <van-icon name="ellipsis" size="20" />
+          </button>
+        </header>
+        <div v-if="open">
+          <p v-if="!items.length" class="px-4 pb-3 text-sm text-[--van-text-color-2]">
+            暂无订阅项
+          </p>
+          <div v-for="item in items" :key="item.id" class="van-hairline--top py-1.5 pl-6">
+            <div class="flex items-center gap-2">
+              <span class="w-8 shrink-0 text-xs" :style="{ color: getSourceTypeTheme(item.type).textColor }">{{ getSourceTypeTheme(item.type).label }}</span>
+              <span class="min-w-0 flex-1 break-all py-2 text-sm" :class="{ muted: source.disable || item.disable }">{{ item.name }}</span>
+              <button v-if="serverStore.hasFeature('vip_market_source')" class="media-action" :aria-label="`编辑 ${item.name}`" @click="updateItem(source, item)">
+                <van-icon name="edit" size="18" />
+              </button>
+              <button v-if="isLocalSource(source)" class="media-action remove" :aria-label="`删除 ${item.name}`" @click="removeItem(source, item)">
+                <van-icon name="delete-o" size="18" />
+              </button>
+              <van-switch
+                :model-value="!source.disable && !item.disable" :aria-label="`启用或禁用 ${item.name}`"
+                @update:model-value="value => enableItem(source, item, value)"
               />
             </div>
-          </div>
-        </template>
-        <div
-          class="grid transition-all duration-300 ease-in-out"
-          :style="{
-            'grid-template-rows': expandedGroups[source.detail.id]
-              ? '1fr'
-              : '0fr',
-          }"
-        >
-          <div class="overflow-hidden">
-            <SubscribeSourceCard
-              v-for="item in source.detail.urls"
-              :key="item.url"
-              :source="source"
-              :item="item"
-              :on-click="() => enableItem(source, item, !!!item.disable)"
-              :class="!!item.disable ? 'opacity-50' : ''"
-            >
-              <template #right>
-                <div class="flex items-center gap-3">
-                  <div
-                    v-if="serverStore.hasFeature('vip_market_source')"
-                    class="van-haptics-feedback rounded bg-blue-500 p-1 text-white"
-                    @click.stop="() => updateItem(source, item)"
-                  >
-                    <Icon icon="uil:edit" width="16" height="16" />
-                  </div>
-                  <div
-                    class="van-haptics-feedback rounded p-1 text-white"
-                    :class="item.disable ? 'bg-gray-400' : 'bg-green-500'"
-                  >
-                    <Icon
-                      :icon="
-                        item.disable ? 'lsicon:disable-outline' : 'mdi:success'
-                      "
-                      width="16"
-                      height="16"
-                    />
-                  </div>
-                  <div
-                    v-if="isLocalSource(source)"
-                    class="van-haptics-feedback rounded bg-red-500 p-1 text-white"
-                    @click.stop="removeItem(source, item)"
-                  >
-                    <Icon icon="mdi:delete-outline" width="16" height="16" />
-                  </div>
-                </div>
-              </template>
-            </SubscribeSourceCard>
+            <p v-for="status in sourceStatus(item.id)" :key="status.key" class="mt-1 text-xs" :class="status.failed ? 'text-[--van-danger-color]' : 'muted'">
+              {{ status.text }}
+            </p>
           </div>
         </div>
-      </van-cell-group>
+      </section>
     </div>
-  </div>
+    <van-action-sheet
+      v-model:show="showMenu" :description="selected?.detail.name || '对所有订阅源生效，不受当前筛选条件限制'"
+      class="media-sheet" teleport="body"
+      :actions="actions" close-on-click-action cancel-text="取消" @select="action => action.run()"
+    />
+  </ManagementPage>
 </template>
 
-<style scoped lang="less"></style>
+<style scoped>
+.muted, .remove { color: var(--van-text-color-2); }
+button:disabled { opacity: .45; }
+</style>

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { BookChapter, BookItem, BookItemInShelf, BookSource } from '@wuji-tauri/source-extension';
-import { storeToRefs } from 'pinia';
+import type { ShelfRow } from '@/utils/shelf';
 import { showLoadingToast, showToast } from 'vant';
-import { computed, ref } from 'vue';
-import BookSwitchSourceDialog from '@/components/dialog/BookSwitchSource.vue';
-import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
+import { ref } from 'vue';
+import ReaderSwitchSource from '@/components/dialog/ReaderSwitchSource.vue';
+import ShelfPage from '@/components/shelf/ShelfPage.vue';
+import { useBookResume } from '@/hooks/useBookResume';
 import { useBookSwitchSource } from '@/hooks/useBookSwitchSource';
-import AppBookShelf from '@/layouts/app/book/BookShelf.vue';
-import DesktopBookShelf from '@/layouts/desktop/book/BookShelf.vue';
+
 import { router } from '@/router';
 import { useBookShelfStore, useStore, useSubscribeSourceStore } from '@/store';
 import {
@@ -16,12 +16,10 @@ import {
 } from '@/utils/bookSourceAccess';
 
 const store = useStore();
+const { resumeCached } = useBookResume();
 const shelfStore = useBookShelfStore();
 const subscribeStore = useSubscribeSourceStore();
-const { bookShelf, tabIndex } = storeToRefs(shelfStore);
 
-const isChapterRefreshing = ref(false);
-const showRemoveShelfSheet = ref(false);
 const pendingChapterId = ref<string>();
 const pendingChapter = ref<BookChapter>();
 
@@ -49,25 +47,6 @@ function rememberPendingChapter(
         ? ({ id: pendingChapterId.value, title: '' } as BookChapter)
         : undefined);
 }
-const removeShelfSheetActions = computed(() => {
-  return shelfStore.bookShelf.map((shelf) => {
-    return {
-      name: shelf.name,
-      subname: `共 ${shelf.books.length || 0} 本书`,
-      color: '#E74C3C',
-      callback: () => {
-        shelfStore.removeBookShelf(shelf.id);
-        showRemoveShelfSheet.value = false;
-      },
-    };
-  });
-});
-async function refreshChapters() {
-  isChapterRefreshing.value = true;
-  await shelfStore.bookRefreshChapters();
-  isChapterRefreshing.value = false;
-}
-
 async function continueToBook(source: BookSource, book: BookItemInShelf, chapterId?: string) {
   if (!book.book.chapters?.length) {
     const t = showLoadingToast({
@@ -76,8 +55,7 @@ async function continueToBook(source: BookSource, book: BookItemInShelf, chapter
       closeOnClick: true,
       closeOnClickOverlay: false,
     });
-    const detail = await store.bookDetail(source, book.book, { silent: true });
-    t.close();
+    const detail = await store.bookDetail(source, book.book, { silent: true }).catch(() => null).finally(() => t.close());
     if (!detail?.chapters?.length) {
       rememberPendingChapter(book, chapterId);
       if (await confirmSwitchSource('获取章节列表失败，是否换源搜索？'))
@@ -88,6 +66,11 @@ async function continueToBook(source: BookSource, book: BookItemInShelf, chapter
   }
 
   chapterId ||= book.lastReadChapter?.id || book.book.chapters![0].id;
+  if (!book.book.chapters?.some(chapter => chapter.id === chapterId)) {
+    showToast('上次阅读的章节已变化，请重新选择');
+    router.push({ name: 'BookDetail', params: { bookId: book.book.id, sourceId: book.book.sourceId } });
+    return;
+  }
   router.push({
     name: 'BookRead',
     params: {
@@ -99,6 +82,8 @@ async function continueToBook(source: BookSource, book: BookItemInShelf, chapter
 }
 
 async function toBook(book: BookItemInShelf, chapterId?: string) {
+  if (await resumeCached(book.book, undefined, chapterId))
+    return;
   const loaded = await subscribeStore.waitForLoaded();
   if (!loaded) {
     showToast('订阅源加载超时，请稍后重试');
@@ -125,73 +110,28 @@ async function onSelectSwitchSource(newBookItem: BookItem) {
   });
 }
 
-function unreadCount(book: BookItemInShelf): number | undefined {
-  if (!book.lastReadChapter || !book.book.chapters?.length)
-    return undefined;
-  const index = book.book.chapters.findIndex(
-    chapter => chapter.id === book.lastReadChapter!.id,
-  );
-  const num = book.book.chapters.length - index - 1;
-  if (num <= 0)
-    return undefined;
-  return num;
+function resume({ entry }: ShelfRow) {
+  if ('book' in entry)
+    toBook(entry).catch(() => showToast('加载失败，请稍后重试'));
 }
-
-function getSource(book: BookItemInShelf): BookSource | undefined {
-  const source = store.getBookSource(book.book.sourceId);
-  return source;
-}
-function createShelf(name: string) {
-  shelfStore.createBookShelf(name);
-}
-function removeShelf() {
-  showRemoveShelfSheet.value = true;
-}
-
-function removeBookFromShelf(book: BookItemInShelf, shelfId: string) {
-  shelfStore.removeBookFromShelf(book.book, shelfId);
+function changeSource({ entry }: ShelfRow) {
+  if ('book' in entry) {
+    rememberPendingChapter(entry);
+    openSwitchSource(entry.book);
+  }
 }
 </script>
 
 <template>
-  <PlatformSwitch>
-    <template #app>
-      <AppBookShelf
-        v-model:active-index="tabIndex"
-        :book-shelfs="bookShelf"
-        :is-chapter-refreshing="isChapterRefreshing"
-        :refresh-chapters="refreshChapters"
-        :unread-count="unreadCount"
-        :get-source="getSource"
-        :to-book="toBook"
-        :create-shelf="createShelf"
-        :remove-shelf="removeShelf"
-        :remove-book-from-shelf="removeBookFromShelf"
-      />
-    </template>
-    <template #desktop>
-      <DesktopBookShelf
-        v-model:active-index="tabIndex"
-        :book-shelfs="bookShelf"
-        :is-chapter-refreshing="isChapterRefreshing"
-        :refresh-chapters="refreshChapters"
-        :unread-count="unreadCount"
-        :get-source="getSource"
-        :to-book="toBook"
-        :create-shelf="createShelf"
-        :remove-shelf="removeShelf"
-        :remove-book-from-shelf="removeBookFromShelf"
-      />
-    </template>
-    <van-action-sheet
-      v-model:show="showRemoveShelfSheet"
-      title="删除书架"
-      :actions="removeShelfSheetActions"
-      teleport="body"
+  <div class="h-full">
+    <ShelfPage
+      kind="book" :shelves="shelfStore.bookShelf"
+      :create="shelfStore.createBookShelf" :remove="shelfStore.removeBookShelf"
+      @resume="resume" @switch-source="changeSource"
     />
-    <BookSwitchSourceDialog
-      v-model:show="showSwitchSourceDialog"
-      :book="switchTargetBook"
+    <ReaderSwitchSource
+      v-model:show="showSwitchSourceDialog" kind="book"
+      :item="switchTargetBook"
       :search-result="allSourceResults"
       :searching="isSearching"
       :search-progress="searchProgress"
@@ -199,7 +139,5 @@ function removeBookFromShelf(book: BookItemInShelf, shelfId: string) {
       :search="searchAllSources"
       :select="onSelectSwitchSource"
     />
-  </PlatformSwitch>
+  </div>
 </template>
-
-<style scoped lang="less"></style>

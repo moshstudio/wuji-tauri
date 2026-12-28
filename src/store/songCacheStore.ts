@@ -1,8 +1,8 @@
-import type { ClientOptions } from '@wuji-tauri/fetch';
 import type { ArtistInfo, SongInfo } from '@wuji-tauri/source-extension';
 import * as fsApi from '@tauri-apps/plugin-fs';
-import { fetch, fetchAndSave } from '@wuji-tauri/fetch';
+import { fetch } from '@wuji-tauri/fetch';
 import _ from 'lodash';
+import { nanoid } from 'nanoid';
 import { defineStore } from 'pinia';
 import { ref, watch } from 'vue';
 import { sanitizePathName } from '@/utils';
@@ -20,6 +20,7 @@ export const useSongCacheStore = defineStore('songCacheStore', () => {
       source_id: string;
       update_time: number;
       cache_song_id: string;
+      verified?: boolean;
     }[]
   >([]);
   let inited = false;
@@ -130,33 +131,14 @@ export const useSongCacheStore = defineStore('songCacheStore', () => {
   };
 
   const removeSong = async (song: SongInfo) => {
-    if (!inited) {
+    if (!inited)
       await ensureBase();
-    }
-    const find = songs.value.find(
-      s => s.song_id === song.id && s.source_id === song.sourceId,
-    );
-    if (find) {
-      if (
-        await fsApi.exists(`${dirName}/${find.cache_song_id}`, {
-          baseDir,
-        })
-      ) {
-        try {
-          await fsApi.remove(`${dirName}/${find.cache_song_id}`, {
-            baseDir,
-            recursive: true,
-          });
-          songs.value = songs.value.filter(
-            s => s.cache_song_id !== find.cache_song_id,
-          );
-        }
-        catch (error) {
-          console.warn('removeSong:', error);
-        }
-      }
-    }
-    removeCover(song);
+    const entry = songs.value.find(s => s.song_id === song.id && s.source_id === song.sourceId);
+    if (!entry)
+      return;
+    songs.value = songs.value.filter(s => s !== entry);
+    if (!songs.value.some(s => s.cache_song_id === entry.cache_song_id))
+      await discardFiles(entry.cache_song_id);
   };
 
   const saveCover = async (song: SongInfo, cache_song_id: string) => {
@@ -224,12 +206,8 @@ export const useSongCacheStore = defineStore('songCacheStore', () => {
   watch(
     songs,
     _.debounce(async (newValue) => {
-      if (!newValue) {
+      if (!inited)
         return;
-      }
-      if (!inited) {
-        await ensureBase();
-      }
       await fsApi.writeFile(
         `${dirName}/${baseFile}`,
         new TextEncoder().encode(JSON.stringify(newValue)),
@@ -243,142 +221,51 @@ export const useSongCacheStore = defineStore('songCacheStore', () => {
     },
   );
 
-  const saveSong = async (
-    song: SongInfo,
-    url: string,
-    force = false,
-  ): Promise<boolean> => {
-    if (!inited) {
+  // 只在播放器验证并成功播放后写入音频，缓存始终归属实际音源。
+  const saveVerifiedSong = async (song: SongInfo, blob: Blob) => {
+    if (!inited)
       await ensureBase();
-    }
-    const cache_song_id = genCacheSongId(song);
-    const find = songs.value.find(
-      s => s.song_id === song.id && s.source_id === song.sourceId,
-    );
-    if (find && !force) {
-      return true;
-    }
-    let blob: Blob;
-    const t = displayStore.showToast();
-    try {
-      if (url.startsWith('blob')) {
-        blob = await (await window.fetch(url)).blob();
-      }
-      else {
-        blob = await (await fetch(url)).blob();
-      }
-      if (blob.size === 0)
-        return false;
-      const unit: Uint8Array = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (reader.result instanceof ArrayBuffer) {
-            const arrayBuffer = reader.result;
-            const uint8Array = new Uint8Array(arrayBuffer);
-            resolve(uint8Array);
-          }
-          else {
-            reject(new Error('Failed to read blob as ArrayBuffer'));
-          }
-        };
-        reader.onerror = () => {
-          reject(reader.error);
-        };
-        reader.readAsArrayBuffer(blob);
-      });
-      await fsApi.writeFile(`${dirName}/${cache_song_id}`, unit, {
-        baseDir,
-      });
-      if (!find) {
-        songs.value.unshift({
-          song_id: song.id,
-          song_name: song.name || '',
-          source_id: song.sourceId,
-          update_time: Date.now(),
-          cache_song_id,
-        });
-      }
-      else {
-        find.update_time = Date.now();
-      }
-    }
-    catch (error) {
-      console.warn('saveSong:', error);
-    }
-    await saveCover(song, cache_song_id);
-    displayStore.closeToast(t);
-    return true;
+    if (!blob.size)
+      return;
+    const name = `${nanoid()}.mp3`;
+    await fsApi.writeFile(`${dirName}/${name}`, new Uint8Array(await blob.arrayBuffer()), { baseDir });
+    const previous = songs.value.find(s => s.song_id === song.id && s.source_id === song.sourceId);
+    songs.value = songs.value.filter(s => s !== previous);
+    songs.value.unshift({
+      song_id: song.id,
+      song_name: song.name || '',
+      source_id: song.sourceId,
+      update_time: Date.now(),
+      cache_song_id: name,
+      verified: true,
+    });
+    if (previous && !songs.value.some(s => s.cache_song_id === previous.cache_song_id))
+      await discardFiles(previous.cache_song_id);
+    await saveCover(song, name);
   };
 
-  const saveSongv2 = async (
-    song: SongInfo,
-    url: string,
-    options: RequestInit & ClientOptions,
-    force = false,
-  ) => {
-    if (!inited) {
-      await ensureBase();
-    }
-    const cache_song_id = genCacheSongId(song);
-    const find = songs.value.find(
-      s => s.song_id === song.id && s.source_id === song.sourceId,
-    );
-    if (find && !force) {
-      return true;
-    }
-    const t = displayStore.showToast();
-    try {
-      const option = {
-        ...options,
-        baseDir,
-        path: `${dirName}/${cache_song_id}`,
-      };
-      const ret = await fetchAndSave(url, option);
-      if (!ret) {
-        throw new Error('fetchAndSave 失败');
-      }
-      if (!find) {
-        songs.value.unshift({
-          song_id: song.id,
-          song_name: song.name || '',
-          source_id: song.sourceId,
-          update_time: Date.now(),
-          cache_song_id,
-        });
-      }
-      else {
-        find.update_time = Date.now();
-      }
-    }
-    catch (error) {
-      console.warn('saveSongv2:', error);
-    }
-    await saveCover(song, cache_song_id);
-    displayStore.closeToast(t);
-    return true;
-  };
+  async function discardFiles(name: string) {
+    if (/[\\/]/.test(name))
+      return;
+    for (const id of [name, songIdToCoverId(name)])
+      await fsApi.remove(`${dirName}/${id}`, { baseDir }).catch(() => {});
+  }
 
-  const replaceSongSrc = async (song: SongInfo, goodSong: SongInfo) => {
-    if (!inited) {
+  function ownCache(song: SongInfo) {
+    const entry = songs.value.find(s => s.song_id === song.id && s.source_id === song.sourceId);
+    // 旧版换源会把其他源的缓存文件挂在原曲名下，不能把它当成原源音频。
+    if (entry && (entry.verified || entry.cache_song_id === genCacheSongId(song)))
+      return entry;
+  }
+
+  const getCachedSongFile = async (song: SongInfo): Promise<string | undefined> => {
+    if (!inited)
       await ensureBase();
-    }
-    const find = songs.value.find(
-      s => s.song_id === song.id && s.source_id === song.sourceId,
-    );
-    const good_cache_song_id = genCacheSongId(goodSong);
-    if (!find) {
-      songs.value.unshift({
-        song_id: song.id,
-        song_name: song.name || '',
-        source_id: song.sourceId,
-        update_time: Date.now(),
-        cache_song_id: good_cache_song_id,
-      });
-    }
-    else {
-      find.update_time = Date.now();
-      find.cache_song_id = good_cache_song_id;
-    }
+    const name = ownCache(song)?.cache_song_id;
+    if (!name || /[\\/]/.test(name))
+      return;
+    const file = await fsApi.stat(`${dirName}/${name}`, { baseDir }).catch(() => null);
+    return file?.isFile && file.size > 0 ? name : undefined;
   };
 
   const getSongBuffer = async (
@@ -387,11 +274,9 @@ export const useSongCacheStore = defineStore('songCacheStore', () => {
     if (!inited) {
       await ensureBase();
     }
-    const find = songs.value.find(
-      s => s.song_id === song.id && s.source_id === song.sourceId,
-    );
+    const find = ownCache(song);
     if (
-      find
+      find && !/[\\/]/.test(find.cache_song_id)
       && (await fsApi.exists(`${dirName}/${find.cache_song_id}`, {
         baseDir,
       }))
@@ -461,33 +346,22 @@ export const useSongCacheStore = defineStore('songCacheStore', () => {
   };
 
   const clear = async () => {
-    if (!inited) {
-      await ensureBase();
-    }
-    try {
-      await fsApi.remove(`${dirName}`, {
-        baseDir,
-        recursive: true,
-      });
-    }
-    catch (error) {
-      console.warn('clear song cache:', error);
-    }
-    songs.value = [];
+    if (await fsApi.exists(dirName, { baseDir }))
+      await fsApi.remove(dirName, { baseDir, recursive: true });
     inited = false;
+    songs.value = [];
   };
 
   return {
     songs,
-    saveSong,
-    saveSongv2,
+    saveVerifiedSong,
     saveCover,
     getSong,
     getCover,
     removeSong,
     removeCover,
     clear,
-    replaceSongSrc,
     getSongBuffer,
+    getCachedSongFile,
   };
 });

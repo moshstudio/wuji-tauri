@@ -3,56 +3,23 @@ import type {
   VideoItem,
   VideoResource,
 } from '@wuji-tauri/source-extension';
-import type Player from 'xgplayer';
 import type { Ref } from 'vue';
-import { computed } from 'vue';
-import _ from 'lodash';
 import { showToast } from 'vant';
+import { computed } from 'vue';
 import { getAdjacentEpisode } from '@/utils/videoEpisode';
 
 export function useVideoEpisodeNav(options: {
   videoItem: Ref<VideoItem | undefined>;
   playingResource: Ref<VideoResource | undefined>;
   playingEpisode: Ref<VideoEpisode | undefined>;
-  videoPlayer: Ref<Player | undefined>;
   play: (resource: VideoResource, episode: VideoEpisode) => Promise<void>;
-  shelfStore: {
-    updateVideoPlayInfo: (
-      item: VideoItem,
-      info: {
-        resource: VideoResource;
-        episode: VideoEpisode;
-        position?: number;
-      },
-    ) => void;
-  };
 }) {
   const {
     videoItem,
     playingResource,
     playingEpisode,
-    videoPlayer,
     play,
-    shelfStore,
   } = options;
-
-  const updateVideoPlayInfo = _.throttle(
-    (position?: number) => {
-      if (position === undefined) {
-        position = videoPlayer.value?.currentTime();
-      }
-      if (videoItem.value && playingEpisode.value && playingResource.value) {
-        playingEpisode.value.lastWatchPosition = position;
-        shelfStore.updateVideoPlayInfo(videoItem.value, {
-          resource: playingResource.value,
-          episode: playingEpisode.value,
-          position,
-        });
-      }
-    },
-    1000,
-    { leading: true, trailing: false },
-  );
 
   const prevEpisode = computed(() =>
     getAdjacentEpisode(
@@ -78,7 +45,6 @@ export function useVideoEpisodeNav(options: {
     ) {
       return;
     }
-    updateVideoPlayInfo(0);
     const episodes = playingResource.value.episodes;
     const index = episodes.findIndex(
       item => item.id === playingEpisode.value!.id,
@@ -101,7 +67,6 @@ export function useVideoEpisodeNav(options: {
     ) {
       return;
     }
-    updateVideoPlayInfo(0);
     const episodes = playingResource.value.episodes;
     const index = episodes.findIndex(
       item => item.id === playingEpisode.value!.id,
@@ -117,7 +82,6 @@ export function useVideoEpisodeNav(options: {
   }
 
   return {
-    updateVideoPlayInfo,
     prevEpisode,
     nextEpisode,
     playNext,

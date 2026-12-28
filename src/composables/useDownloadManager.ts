@@ -1,78 +1,42 @@
+import type { downloadTabs } from '@/store/download/progress';
+import type { DownloadTask } from '@/store/download/types';
 import { open } from '@tauri-apps/plugin-dialog';
 import { getSourceTypeTheme } from '@wuji-tauri/components';
 import { showToast } from 'vant';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useDownloadStore } from '@/store';
+import { downloadPercent, downloadState, groupDownloads, matchesDownload, remainingTime } from '@/store/download/progress';
 import { bytesToSize } from '@/utils';
 
 export function useDownloadManager() {
   const downloadStore = useDownloadStore();
 
   // 1. 响应式状态 (UI 状态)
-  const activeTab = ref('all');
+  const activeTab = ref<keyof typeof downloadTabs>('all');
   const showSettings = ref(false);
   const showDeleteDialog = ref(false);
-  const taskToDelete = ref<any>(null);
+  const deleteTargets = ref<{ id: string; createdAt: number }[]>([]);
   const alsoDeleteFile = ref(false);
   const isClearingCompleted = ref(false);
 
   // 2. 状态监听
   onMounted(() => {
-    downloadStore.setupListener();
+    void downloadStore.setupListener().catch(() => showToast('下载管理初始化失败，请重试'));
   });
 
   // 3. 基础解析辅助函数
-  const getStatusText = (status: any) => {
-    if (typeof status === 'string') {
-      const s = status.toLowerCase();
-      if (s === 'pending')
-        return '等待中';
-      if (s === 'downloading')
-        return '下载中';
-      if (s === 'paused')
-        return '已暂停';
-      if (s === 'completed')
-        return '已完成';
-    }
-    else if (status && typeof status === 'object') {
-      if ('pending' in status || 'Pending' in status)
-        return '等待中';
-      if ('downloading' in status || 'Downloading' in status)
-        return '下载中';
-      if ('paused' in status || 'Paused' in status)
-        return '已暂停';
-      if ('completed' in status || 'Completed' in status)
-        return '已完成';
-      if ('error' in status || 'Error' in status) {
-        return `错误: ${status.error || status.Error}`;
-      }
-    }
-    return '未知';
-  };
-
-  const getTaskError = (status: any) => {
+  const getTaskError = (status: DownloadTask['status'] | { Error: string }) => {
     if (status && typeof status === 'object') {
       if ('error' in status || 'Error' in status) {
-        return status.error || status.Error;
+        return ('error' in status ? status.error : status.Error) || '下载失败';
       }
     }
     return '';
   };
 
-  const getStatusType = (status: any) => {
-    const text = getStatusText(status);
-    if (text === '下载中')
-      return 'primary';
-    if (text === '已暂停')
-      return 'warning';
-    if (text === '已完成')
-      return 'success';
-    if (text.startsWith('错误'))
-      return 'danger';
-    return 'default';
-  };
-
-  const isCollectionTask = (task: any) => {
+  const isCollectionTask = (task: DownloadTask) => {
+    if (task.extra?.taskKind)
+      return task.extra.taskKind === 'collection';
     if (task.totalChunks && task.totalChunks > 0) {
       if (['Image', 'Comic', 'Book'].includes(task.category))
         return true;
@@ -91,76 +55,50 @@ export function useDownloadManager() {
     return false;
   };
 
-  const getProgress = (task: any) => {
-    const statusText = getStatusText(task.status);
-    if (statusText === '已完成')
-      return 100;
+  const getProgress = (task: DownloadTask) => downloadState(task.status) === 'completed'
+    ? 100
+    : downloadPercent(task, isCollectionTask(task));
 
-    if (task.totalSize > 0 && !isCollectionTask(task)) {
-      return Math.floor((task.downloadedSize / task.totalSize) * 100);
-    }
-    else if (task.totalChunks && task.totalChunks > 0) {
-      const completedCount = task.completedChunks.length;
-      let partialProgress = 0;
-
-      if (task.chunkProgress) {
-        Object.entries(task.chunkProgress).forEach(([idx, progress]) => {
-          const i = Number.parseInt(idx);
-          // 排除掉已经计入 completedChunks 的部分，避免重复累加
-          if (i < 1000000 && !task.completedChunks.includes(i)) {
-            partialProgress += progress as number;
-          }
-        });
-      }
-
-      const totalProgress
-        = (completedCount + partialProgress) / task.totalChunks;
-
-      const p = Math.floor(totalProgress * 100);
-      return Math.min(99, p);
-    }
-    return 0;
-  };
-
-  // 4. 统计与过滤
-  const stats = computed(() => {
-    const downloading = downloadStore.tasks.filter(
-      t => getStatusText(t.status) === '下载中',
-    ).length;
-    const total = downloadStore.tasks.length;
-    return { downloading, total };
+  const keyword = ref('');
+  const category = ref('');
+  const pageSize = 40;
+  const limit = ref(pageSize);
+  const retrying = ref(false);
+  const acting = ref(new Set<string>());
+  const ordered = computed(() => downloadStore.tasks.filter(t => !t.id.includes('_sub_')).sort((a, b) => b.createdAt - a.createdAt));
+  const scoped = computed(() => {
+    const text = keyword.value.trim().toLowerCase();
+    return ordered.value.filter(t => matchesDownload(t, category.value, text));
   });
-
-  const filteredTasks = computed(() => {
-    const sorted = [...downloadStore.tasks]
-      .filter(t => !t.id.includes('_sub_'))
-      .sort((a, b) => b.createdAt - a.createdAt);
-
-    if (activeTab.value === 'all')
-      return sorted;
-    if (activeTab.value === 'downloading') {
-      return sorted.filter((t) => {
-        const status = getStatusText(t.status);
-        return status === '下载中' || status === '等待中' || status === '已暂停';
-      });
-    }
-    if (activeTab.value === 'completed') {
-      return sorted.filter(t => getStatusText(t.status) === '已完成');
-    }
-    return sorted;
+  const groups = computed(() => groupDownloads(scoped.value));
+  const filteredTasks = computed(() => groups.value[activeTab.value]);
+  const visibleTasks = computed(() => filteredTasks.value.slice(0, limit.value));
+  watch([keyword, category, activeTab], () => {
+    limit.value = pageSize;
   });
+  function showMore() {
+    limit.value += pageSize;
+  }
+  const getRemainingTime = (task: DownloadTask) => remainingTime(task, isCollectionTask(task));
 
-  // 5. 交互动作
-  const handleAction = async (task: any) => {
-    const status = getStatusText(task.status);
-    if (status === '下载中') {
-      await downloadStore.pauseTask(task.id);
+  async function handleAction(task: DownloadTask) {
+    if (acting.value.has(task.id) || retrying.value)
+      return;
+    acting.value.add(task.id);
+    try {
+      const status = downloadState(task.status);
+      if (status === 'downloading' || status === 'pending')
+        await downloadStore.pauseTask(task.id);
+      else if (status === 'paused' || status === 'failed')
+        showToast(await downloadStore.resumeTask(task.id) ? '任务已提交' : '暂时无法继续，请稍后重试');
     }
-    else {
-      downloadStore.resumeTask(task.id);
-      showToast('已开始');
+    catch {
+      showToast('任务操作失败，请稍后重试');
     }
-  };
+    finally {
+      acting.value.delete(task.id);
+    }
+  }
 
   const chooseDirectory = async () => {
     const selected = await open({
@@ -175,112 +113,110 @@ export function useDownloadManager() {
   };
 
   // 6. 删除任务流程 (整合弹窗状态)
-  const confirmRemoveTask = (id: string) => {
-    taskToDelete.value = downloadStore.tasks.find(t => t.id === id);
-    if (taskToDelete.value) {
-      isClearingCompleted.value = false;
-      alsoDeleteFile.value = false;
-      showDeleteDialog.value = true;
-    }
-  };
-
-  const executeDelete = async () => {
-    const deleteFile = alsoDeleteFile.value;
-
-    if (isClearingCompleted.value) {
-      const completedTasks = downloadStore.tasks.filter(
-        t => getStatusText(t.status) === '已完成',
-      );
-      for (const task of completedTasks) {
-        await downloadStore.removeTask(task.id, deleteFile);
-      }
-      showToast(
-        deleteFile
-          ? `已清理 ${completedTasks.length} 个任务及相关文件`
-          : `已清理 ${completedTasks.length} 个任务`,
-      );
-    }
-    else {
-      if (!taskToDelete.value)
-        return;
-      const id = taskToDelete.value.id;
-      await downloadStore.removeTask(id, deleteFile);
-      showToast(
-        deleteFile ? '已删除任务及物理文件' : '已移除任务（保留本地文件）',
-      );
-    }
-
-    showDeleteDialog.value = false;
-    taskToDelete.value = null;
-    isClearingCompleted.value = false;
-  };
-
-  const pauseAll = async () => {
-    for (const task of downloadStore.tasks) {
-      if (task.id.includes('_sub_'))
-        continue;
-      const status = getStatusText(task.status);
-      if (status === '下载中' || status === '等待中') {
-        await downloadStore.pauseTask(task.id);
-      }
-    }
-    showToast('已全部暂停');
-  };
-
-  const resumeAll = async () => {
-    for (const task of downloadStore.tasks) {
-      if (task.id.includes('_sub_'))
-        continue;
-      const status = getStatusText(task.status);
-      if (status === '已暂停') {
-        downloadStore.resumeTask(task.id);
-      }
-    }
-    showToast('已全部开始');
-  };
-
-  const clearCompleted = async () => {
-    const completedTasks = downloadStore.tasks.filter(
-      t => getStatusText(t.status) === '已完成',
-    );
-    if (completedTasks.length === 0) {
-      showToast('没有已完成的任务');
+  function confirmRemoval(tasks: DownloadTask[], clearing: boolean) {
+    if (!tasks.length || retrying.value)
       return;
-    }
-
-    isClearingCompleted.value = true;
-    taskToDelete.value = null;
+    // 冻结确认时的范围，避免把弹窗打开后才完成的任务也删掉。
+    deleteTargets.value = tasks.map(({ id, createdAt }) => ({ id, createdAt }));
+    isClearingCompleted.value = clearing;
     alsoDeleteFile.value = false;
     showDeleteDialog.value = true;
-  };
+  }
+
+  function confirmRemoveTask(id: string) {
+    confirmRemoval(ordered.value.filter(task => task.id === id), false);
+  }
+
+  function clearCompleted() {
+    if (!groups.value.completed.length) {
+      showToast('当前范围没有已完成的任务');
+      return;
+    }
+    confirmRemoval(groups.value.completed, true);
+  }
+
+  async function executeDelete() {
+    if (retrying.value)
+      return;
+    retrying.value = true;
+    try {
+      const current = new Map(ordered.value.map(task => [task.id, task]));
+      const ids = deleteTargets.value.filter(({ id, createdAt }) => {
+        const task = current.get(id);
+        return task && task.createdAt === createdAt && (!isClearingCompleted.value || downloadState(task.status) === 'completed');
+      }).map(target => target.id);
+      const count = await downloadStore.removeTasks(ids, alsoDeleteFile.value);
+      showToast(`已移除 ${count}/${deleteTargets.value.length} 个任务${alsoDeleteFile.value ? '' : '，保留本地文件'}`);
+    }
+    catch {
+      showToast('移除失败，请重试');
+    }
+    finally {
+      retrying.value = false;
+      showDeleteDialog.value = false;
+      deleteTargets.value = [];
+      isClearingCompleted.value = false;
+    }
+  }
+
+  async function runBatch(action: 'pause' | 'resume' | 'retry') {
+    if (retrying.value || acting.value.size)
+      return;
+    const targets = groups.value[action === 'pause' ? 'downloading' : action === 'retry' ? 'failed' : 'paused'];
+    if (!targets.length) {
+      showToast('当前范围没有可操作的任务');
+      return;
+    }
+    retrying.value = true;
+    try {
+      let count = 0;
+      for (const task of targets) {
+        try {
+          if (action === 'pause') {
+            await downloadStore.pauseTask(task.id);
+            count++;
+          }
+          else if (await downloadStore.resumeTask(task.id)) {
+            count++;
+          }
+        }
+        catch {
+          // 单个任务失败时继续处理后续项。
+        }
+      }
+      showToast(`${action === 'pause' ? '已暂停' : '已提交'} ${count}/${targets.length} 个任务`);
+    }
+    finally {
+      retrying.value = false;
+    }
+  }
+
+  const pauseAll = () => runBatch('pause');
+  const resumeAll = () => runBatch('resume');
+  const retryFailed = () => runBatch('retry');
 
   const getCategoryTheme = (category: string) => getSourceTypeTheme(category);
 
-  const getTaskProgressText = (task: any) => {
+  const getTaskProgressText = (task: DownloadTask) => {
     if (isCollectionTask(task)) {
-      return `${task.completedChunks.length} / ${task.totalChunks}`;
+      const total = task.totalChunks || 0;
+      if (total && getTaskError(task.status)) {
+        const done = new Set(task.completedChunks.filter((i: number) => i >= 0 && i < total)).size;
+        const unit = task.category === 'Video' ? '集' : task.category === 'Book' ? '章' : task.category === 'Comic' ? '话' : '项';
+        return done < total ? `${total - done} ${unit}待重试` : '待重新合并';
+      }
+      return total ? `${task.completedChunks.length} / ${total}` : '';
     }
     if (task.totalSize > 0) {
       return bytesToSize(task.downloadedSize);
     }
-    if (
-      task.category === 'Video'
-      && !task.id.startsWith('video_collection_')
-      && !task.id.startsWith('video_coll_')
-    ) {
-      return getStatusText(task.status) === '已完成' ? '1 / 1' : '';
-    }
-    return `${task.completedChunks.length} / ${task.totalChunks || 0}`;
+    return task.totalChunks ? `${task.completedChunks.length} / ${task.totalChunks}` : '';
   };
 
-  const getTaskTotalText = (task: any) => {
-    if (isCollectionTask(task)) {
-      return `${task.totalChunks} ${getCategoryTheme(task.category).unit}`;
-    }
-    if (task.totalSize > 0) {
+  const getTaskTotalText = (task: DownloadTask) => {
+    if (!isCollectionTask(task) && task.totalSize > 0)
       return bytesToSize(task.totalSize);
-    }
-    return `${task.totalChunks || 0} ${getCategoryTheme(task.category).unit}`;
+    return task.totalChunks ? `${task.totalChunks} ${getCategoryTheme(task.category).unit}` : '';
   };
 
   const openFolder = (id: string) => downloadStore.showInFolder(id);
@@ -291,16 +227,20 @@ export function useDownloadManager() {
     activeTab,
     showSettings,
     showDeleteDialog,
-    taskToDelete,
+    keyword,
+    category,
+    visibleTasks,
+    acting,
+    showMore,
+    deleteTargets,
+    getRemainingTime,
     alsoDeleteFile,
     isClearingCompleted,
-    stats,
+    groups,
     filteredTasks,
     // 绘图相关
     getCategoryTheme,
     // 进度与状态
-    getStatusText,
-    getStatusType,
     getProgress,
     getTaskProgressText,
     getTaskTotalText,
@@ -315,6 +255,8 @@ export function useDownloadManager() {
     // 批量操作
     pauseAll,
     resumeAll,
+    retryFailed,
+    retrying,
     clearCompleted,
     // 辅助
     bytesToSize,

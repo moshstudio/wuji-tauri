@@ -2,19 +2,19 @@
 import type { BookChapter, BookItem } from '@wuji-tauri/source-extension';
 import type { BookSource } from '@/types';
 import type { BookHistory } from '@/types/book';
-import { onMountedOrActivated } from '@vant/use';
 import { storeToRefs } from 'pinia';
 import { showConfirmDialog, showLoadingToast, showToast } from 'vant';
-import { ref, triggerRef } from 'vue';
-import BookSwitchSourceDialog from '@/components/dialog/BookSwitchSource.vue';
+import { ref } from 'vue';
+import ReaderSwitchSource from '@/components/dialog/ReaderSwitchSource.vue';
 import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
+import { useBookResume } from '@/hooks/useBookResume';
 import { useBookSwitchSource } from '@/hooks/useBookSwitchSource';
+import { useSourceSearch } from '@/hooks/useSourceSearch';
 import AppBookList from '@/layouts/app/book/BookList.vue';
 import DesktopBookList from '@/layouts/desktop/book/BookList.vue';
 import { router } from '@/router';
 import {
   useBookShelfStore,
-  useDisplayStore,
   useStore,
   useSubscribeSourceStore,
 } from '@/store';
@@ -22,11 +22,11 @@ import {
   confirmSwitchSource,
   ensureBookSource,
 } from '@/utils/bookSourceAccess';
-import { createCancellableFunction } from '@/utils/cancelableFunction';
 import { shouldLoadHomeRecommend } from '@/utils/homeRecommend';
+import { listAction } from '@/utils/sourceListRequest';
 
 const store = useStore();
-const displayStore = useDisplayStore();
+const { resumeCached } = useBookResume();
 const bookShelfStore = useBookShelfStore();
 const subscribeStore = useSubscribeSourceStore();
 const { bookSources } = storeToRefs(store);
@@ -58,7 +58,7 @@ function rememberPendingChapter(book: BookHistory) {
         : undefined);
 }
 
-const recommend = createCancellableFunction(
+const recommend = listAction(
   async (signal: AbortSignal, force: boolean = false) => {
     await Promise.all(
       bookSources.value.map(async (source) => {
@@ -66,38 +66,17 @@ const recommend = createCancellableFunction(
           return;
         if (signal.aborted)
           return;
-        await store.bookRecommendList(source);
+        await store.bookRecommendList(source, 1, undefined, signal);
       }),
     );
   },
 );
 
-// 首次进入本页，或启用源后首次返回时：仅加载尚未尝试过的源（失败过的不自动重试）
-onMountedOrActivated(async () => {
-  await subscribeStore.waitForLoaded(10000, false);
-  void recommend();
-});
+const search = useSourceSearch(bookSources, searchValue, recommend, {
+  list: (source, text, signal) => store.bookSearch(source, text, 1, signal),
+}, () => subscribeStore.waitForLoaded(10000, false));
 
-const search = createCancellableFunction(async (signal: AbortSignal) => {
-  const keyword = searchValue.value;
-  const t = displayStore.showToast();
-  if (!keyword) {
-    await recommend(true);
-    triggerRef(bookSources);
-  }
-  else {
-    await Promise.all(
-      bookSources.value.map(async (bookSources) => {
-        if (signal.aborted)
-          return;
-        await store.bookSearch(bookSources, keyword, 1);
-      }),
-    );
-  }
-  displayStore.closeToast(t);
-});
-
-const toPage = createCancellableFunction(
+const toPage = listAction(
   async (
     signal: AbortSignal,
     source: BookSource,
@@ -115,10 +94,10 @@ const toPage = createCancellableFunction(
       : null;
     try {
       if (!searchValue.value) {
-        await store.bookRecommendList(source, pageNo, type);
+        await store.bookRecommendList(source, pageNo, type, signal);
       }
       else {
-        await store.bookSearch(source, searchValue.value, pageNo);
+        await store.bookSearch(source, searchValue.value, pageNo, signal);
       }
     }
     finally {
@@ -147,8 +126,7 @@ async function continueHistoryToBook(
       closeOnClick: true,
       closeOnClickOverlay: false,
     });
-    const detail = await store.bookDetail(source, book.book, { silent: true });
-    t.close();
+    const detail = await store.bookDetail(source, book.book, { silent: true }).catch(() => null).finally(() => t.close());
     if (!detail?.chapters?.length) {
       rememberPendingChapter(book);
       if (await confirmSwitchSource('获取章节列表失败，是否换源搜索？'))
@@ -170,6 +148,8 @@ async function continueHistoryToBook(
 }
 
 async function hisrotyToBook(book: BookHistory) {
+  if (await resumeCached(book.book))
+    return;
   const loaded = await subscribeStore.waitForLoaded();
   if (!loaded) {
     showToast('订阅源加载超时，请稍后重试');
@@ -196,17 +176,17 @@ async function onSelectSwitchSource(newBookItem: BookItem) {
   });
 }
 
-function clearHistory() {
+function clearHistory(id?: string, sourceId?: string) {
   showConfirmDialog({
     title: '提示',
-    message: '确定要清空历史记录吗？',
+    message: id ? '移除此条历史？已开启的历史同步会同步删除记录。' : '清空本分类历史？已开启的历史同步会同步删除记录。',
     confirmButtonText: '确定',
     cancelButtonText: '取消',
   }).then((confirm) => {
     if (confirm === 'confirm') {
-      bookShelfStore.clearBookHistory();
+      bookShelfStore.clearBookHistory(id, sourceId);
     }
-  });
+  }).catch(() => {});
 }
 
 async function openBaseUrl(source: BookSource) {
@@ -247,9 +227,9 @@ async function openBaseUrl(source: BookSource) {
         :open-base-url="openBaseUrl"
       />
     </template>
-    <BookSwitchSourceDialog
-      v-model:show="showSwitchSourceDialog"
-      :book="switchTargetBook"
+    <ReaderSwitchSource
+      v-model:show="showSwitchSourceDialog" kind="book"
+      :item="switchTargetBook"
       :search-result="allSourceResults"
       :searching="isSearching"
       :search-progress="searchProgress"

@@ -1,143 +1,108 @@
 <script setup lang="ts">
-import type { PlaylistInfo } from '@wuji-tauri/source-extension';
-import { LoadImage, MSongCard } from '@wuji-tauri/components';
-import AddShelfButton from '@/components/button/AddShelfButton.vue';
+import type { PlaylistInfo, SongInfo } from '@wuji-tauri/source-extension';
+import { MSongCard, WSongCard } from '@wuji-tauri/components';
+import { computed } from 'vue';
+import ContentState from '@/components/ContentState.vue';
+import DetailHeader from '@/components/detail/DetailHeader.vue';
+import MediaGrid from '@/components/grid/MediaGrid.vue';
+import MediaSkeleton from '@/components/grid/MediaSkeleton.vue';
 import MNavBar from '@/components/header/MNavBar.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
 import MSongBar from '@/components/songbar/MSongBar.vue';
+import WSongBar from '@/components/songbar/WSongBar.vue';
 import { router } from '@/router';
-import { useDisplayStore, useSongStore } from '@/store';
+import { useDisplayStore, useSongShelfStore, useSongStore } from '@/store';
+import { sameMedia } from '@/utils/shelfIdentity';
 
-withDefaults(
-  defineProps<{
-    playlist?: PlaylistInfo;
-    pageNo?: number;
-    inShelf?: boolean;
-    toPage: (playlist: PlaylistInfo, pageNo: number) => void;
-    playAll: (playlist: PlaylistInfo) => void;
-    addToShelf: (playlist: PlaylistInfo) => void;
-    downloadAll: (playlist: PlaylistInfo) => void;
-  }>(),
-  { pageNo: 1, inShelf: false },
-);
+const props = withDefaults(defineProps<{
+  playlist?: PlaylistInfo;
+  pageNo?: number;
+  inShelf?: boolean;
+  failed?: boolean;
+  loading?: boolean;
+  sourceName?: string;
+  toPage: (playlist: PlaylistInfo, pageNo: number) => void;
+  playAll: (playlist: PlaylistInfo) => void;
+  addToShelf: (playlist: PlaylistInfo) => void;
+  downloadAll: (playlist: PlaylistInfo) => void;
+  showMoreOptions?: (playlist: PlaylistInfo, song: SongInfo) => void;
+}>(), { pageNo: 1 });
 
-const songStore = useSongStore();
-const displayStore = useDisplayStore();
+defineEmits<{ retry: [] }>();
+const display = useDisplayStore();
+const player = useSongStore();
+const shelves = useSongShelfStore();
+const songs = computed(() => props.playlist?.list?.list ?? []);
+const pages = computed(() => Number(props.playlist?.list?.totalPage || props.playlist?.totalPage || 1));
+const count = computed(() => props.playlist?.songCount || (pages.value === 1 ? songs.value.length : undefined));
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col overflow-hidden">
+  <div class="media-page flex h-full w-full flex-col overflow-hidden">
     <MNavBar title="歌单详情" />
-    <div class="flex flex-1 flex-col gap-2 overflow-y-auto p-2">
-      <div class="flex flex-col items-center gap-2 rounded p-4 shadow">
-        <div class="flex items-center justify-center gap-2">
-          <div class="h-[120px] w-[120px]">
-            <LoadImage
-              v-if="playlist?.picUrl"
-              :width="120"
-              :height="120"
-              :radius="8"
-              fit="cover"
-              :src="playlist?.picUrl"
-              :headers="playlist?.picHeaders"
+    <div class="min-h-0 flex-1 overflow-y-auto">
+      <ContentState v-if="!playlist && failed" title="歌单加载失败" error action="重新加载" @action="$emit('retry')" />
+      <MediaSkeleton v-else-if="!playlist" kind="song" label="正在加载歌单" />
+      <main v-else class="playlist">
+        <DetailHeader
+          square icon="music-o" :title="playlist.name" :intro="playlist.desc"
+          :cover="playlist.picUrl || songs[0]?.picUrl" :headers="playlist.picHeaders || songs[0]?.picHeaders"
+        >
+          <p v-if="playlist.creator?.name" class="truncate">
+            {{ playlist.creator.name }}
+          </p>
+          <p class="truncate">
+            {{ [sourceName, count != null ? `${count} 首` : ''].filter(Boolean).join(' · ') }}
+          </p>
+          <template #actions>
+            <van-button size="small" type="primary" icon="play-circle-o" :disabled="!songs.length" @click="playAll(playlist)">
+              播放全部
+            </van-button>
+            <van-button
+              size="small" :icon="inShelf ? 'success' : 'star-o'"
+              @click="inShelf ? router.push({ name: 'SongShelf' }) : addToShelf(playlist)"
             >
-              <template #loading>
-                <div class="p-1 text-center text-lg">
-                  {{ playlist.name }}
-                </div>
-              </template>
-            </LoadImage>
-          </div>
-
-          <div class="line-clamp-3 text-lg font-bold text-[--van-text-color]">
-            {{ playlist?.name }}
-          </div>
+              {{ inShelf ? '已收藏' : '收藏' }}
+            </van-button>
+            <van-button size="small" :disabled="!songs.length" @click="downloadAll(playlist)">
+              下载
+            </van-button>
+          </template>
+        </DetailHeader>
+        <div class="my-4 flex min-h-9 items-center justify-between gap-2">
+          <h2 class="media-title">
+            歌曲 <span class="media-count ml-1">{{ pages > 1 ? '本页 ' : '' }}{{ songs.length }} 首</span>
+          </h2>
+          <van-loading v-if="loading" size="16">
+            正在加载歌曲
+          </van-loading>
+          <MPagination v-else-if="pages > 1" :page-no="pageNo" :page-count="pages" :to-page="n => toPage(playlist!, n)" />
         </div>
-        <van-text-ellipsis
-          :content="playlist?.desc"
-          rows="3"
-          expand-text="展开"
-          collapse-text="收起"
-          class="text-xs text-gray-400"
-        />
-      </div>
-      <div class="flex items-center justify-between">
-        <div class="flex gap-2">
-          <AddShelfButton
-            :is-added="inShelf"
-            :add-click="
-              () => {
-                if (playlist) {
-                  addToShelf(playlist);
-                }
-              }
-            "
-            :added-click="
-              () => {
-                router.push({ name: 'SongShelf' });
-              }
-            "
-          />
-          <van-button
-            size="small"
-            @click="
-              () => {
-                if (playlist) {
-                  playAll(playlist);
-                }
-              }
-            "
-          >
-            播放全部
-          </van-button>
-          <van-button
-            size="small"
-            type="primary"
-            plain
-            @click="
-              () => {
-                if (playlist) {
-                  downloadAll(playlist);
-                }
-              }
-            "
-          >
-            下载
-          </van-button>
-        </div>
-
-        <MPagination
-          v-if="playlist?.list?.totalPage"
-          :page-no="pageNo"
-          :page-count="playlist.list.totalPage"
-          class="p-1"
-          :to-page="
-            (pageNo) => {
-              if (playlist) {
-                toPage(playlist, pageNo);
-              }
-            }
-          "
-        />
-      </div>
-      <MSongCard
-        v-for="item in playlist?.list?.list"
-        :key="item.id"
-        :song="item"
-        :is-playing="songStore.isPlaying"
-        :is-playing-song="item.id === songStore.playingSong?.id"
-        :play="() => songStore.setPlayingList(playlist!.list!.list, item)"
-        :pause="songStore.onPause"
-      />
-      <div
-        v-if="!playlist?.list?.list.length"
-        class="flex w-full items-center justify-center text-gray-400"
-      >
-        歌曲为空
-      </div>
+        <MediaGrid v-if="songs.length" kind="song">
+          <template v-for="(song, i) in songs" :key="`${song.sourceId}/${song.id}/${i}`">
+            <MSongCard
+              v-if="display.isAppView" class="media-card" :cover-size="42" :song="song"
+              :is-playing="player.isPlaying" :is-playing-song="sameMedia(song, player.playingSong)"
+              :play="() => player.setPlayingList(songs, song)" :pause="player.onPause"
+            />
+            <WSongCard
+              v-else class="media-card" :cover-size="42" :song="song"
+              :is-playing="player.isPlaying" :is-playing-song="sameMedia(song, player.playingSong)"
+              :play="() => player.setPlayingList(songs, song)" :pause="player.onPause"
+              :in-like-shelf="shelves.songInLikeShelf(song)"
+              :add-to-like-shelf="shelves.addSongToShelf" :remove-from-like-shelf="shelves.removeSongFromShelf"
+              :show-more-options="item => showMoreOptions?.(playlist!, item)"
+            />
+          </template>
+        </MediaGrid>
+        <ContentState v-else icon="music-o" title="歌单中没有歌曲" action="重新加载" @action="$emit('retry')" />
+      </main>
     </div>
-    <MSongBar />
+    <MSongBar v-if="display.isAppView" />
+    <WSongBar v-else />
   </div>
 </template>
 
-<style scoped lang="less"></style>
+<style scoped>
+.playlist { max-width: 1120px; margin: auto; padding: var(--media-gap) var(--media-gutter); }
+</style>

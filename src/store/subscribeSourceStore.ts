@@ -1,3 +1,4 @@
+import type { Ref } from 'vue';
 import type {
   MarketSource,
   Source,
@@ -7,16 +8,9 @@ import type {
 } from '@/types';
 import type { SubscribeSyncFlagItem, SubscribeTomb } from '@/utils/subscribeSyncMerge';
 import * as fs from '@tauri-apps/plugin-fs';
-import { debounceFilter, useStorage, useStorageAsync } from '@vueuse/core';
+import { useStorage } from '@vueuse/core';
 import { fetch } from '@wuji-tauri/fetch';
-import {
-  loadBookExtensionString,
-  loadComicExtensionString,
-  loadPhotoExtensionString,
-  loadSongExtensionString,
-  loadVideoExtensionString,
-  MarketSourcePermission,
-} from '@wuji-tauri/source-extension';
+import { MarketSourcePermission } from '@wuji-tauri/source-extension/enums';
 import _ from 'lodash';
 import pLimit from 'p-limit';
 import { defineStore, storeToRefs } from 'pinia';
@@ -28,12 +22,11 @@ import {
   showSuccessToast,
   showToast,
 } from 'vant';
-import { computed, markRaw, onMounted, ref, triggerRef, watch } from 'vue';
+import { computed, onMounted, ref, triggerRef, watch } from 'vue';
 import { router } from '@/router';
 import { SourceType } from '@/types';
 import { SyncTypes } from '@/types/sync';
 import { isMembershipOrderValid } from '@/types/user';
-import { sleep } from '@/utils';
 import { forgetHomeRecommend, invalidateHomeRecommend } from '@/utils/homeRecommend';
 import {
   canAccessExclusiveSource,
@@ -41,12 +34,13 @@ import {
   isProOnlyMarketSource,
   normalizeMarketSourcePermissions,
 } from '@/utils/marketSource';
-import { formatSubscribeSourcesUpdateNotify } from '@/utils/subscribeSourceUpdate';
+import { formatSubscribeSourcesUpdateNotify, reconcileSourceList } from '@/utils/subscribeSourceUpdate';
 import {
   applySubscribeDelete,
   upsertSubscribeTomb,
 } from '@/utils/subscribeSyncMerge';
 import { showVipDialog } from '@/utils/vip';
+import { accountReady, currentAccountGuard, useAccountData, waitForAccount } from './accountData';
 import { useBookStore } from './bookStore';
 import { enqueueOp } from './cloudSyncOps';
 import { useComicStore } from './comicStore';
@@ -76,26 +70,28 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
   const { bookSources } = storeToRefs(bookStore);
   const { comicSources } = storeToRefs(comicStore);
   const { videoSources } = storeToRefs(videoStore);
+  const sourceLists = new Map<string, Ref<Source[]>>([
+    [SourceType.Photo, photoSources],
+    [SourceType.Song, songSources],
+    [SourceType.Book, bookSources],
+    [SourceType.Comic, comicSources],
+    [SourceType.Video, videoSources],
+  ]);
 
-  const subscribeSources = useStorageAsync<SubscribeSource[]>(
+  const subscribeSources = useAccountData<SubscribeSource[]>(
+    SyncTypes.SubscribeSource,
     'subscribeSources',
     [],
     storage,
-    {
-      eventFilter: debounceFilter(1000),
-      // 避免 hydrate 完成前把默认空数组写回磁盘，覆盖已导入的源
-      writeDefaults: false,
-    },
+    1000,
   );
 
-  const subscribeTombs = useStorageAsync<SubscribeTomb[]>(
+  const subscribeTombs = useAccountData<SubscribeTomb[]>(
+    SyncTypes.SubscribeSource,
     'subscribeSyncTombs',
     [],
     storage,
-    {
-      eventFilter: debounceFilter(1000),
-      writeDefaults: false,
-    },
+    1000,
   );
 
   const getSubscribeTombs = (): SubscribeTomb[] => {
@@ -246,6 +242,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
         }
         if (sourceContent.code) {
           item.code = sourceContent.code;
+          extensionStore.deleteSourceClass(item.id);
           invalidateHomeRecommend(item.id);
         }
         enqueueSubscribeContent(subscribeSource);
@@ -327,9 +324,12 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
 
   const enforceExclusiveSourceAccess = async (notify = true) => {
     // token 过期时先走重新登录，登录结果出来前不要禁源
-    if (serverStore.sessionExpired)
+    if (!accountReady.value || serverStore.sessionExpired)
       return 0;
+    const current = currentAccountGuard();
     const access = await getMembershipAccess();
+    if (!current())
+      return 0;
     const disabledNames: string[] = [];
     for (const source of subscribeSources.value) {
       if (!isExclusiveMarketSource(source.permissions))
@@ -498,7 +498,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
   };
 
   const syncData = () => {
-    return markRaw(subscribeSources.value);
+    return subscribeSources.value;
   };
 
   const loadSyncData = async (
@@ -525,7 +525,6 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     }
     const nextTombs = getSubscribeTombs();
     subscribeSources.value.splice(0);
-    await storage.clear();
     subscribeTombs.value = nextTombs.length ? nextTombs : tombs;
   };
 
@@ -557,35 +556,15 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     }
   };
 
-  const removeSource = (item: SubscribeItem) => {
-    switch (item.type) {
-      case SourceType.Photo:
-        _.remove(photoStore.photoSources, p => p.item.id === item.id);
-        triggerRef(photoSources);
-        break;
-      case SourceType.Song:
-        _.remove(songStore.songSources, p => p.item.id === item.id);
-        triggerRef(songSources);
-        break;
-      case SourceType.Book:
-        _.remove(bookStore.bookSources, p => p.item.id === item.id);
-        triggerRef(bookSources);
-        break;
-      case SourceType.Comic:
-        _.remove(comicStore.comicSources, p => p.item.id === item.id);
-        triggerRef(comicSources);
-        break;
-      case SourceType.Video:
-        _.remove(videoStore.videoSources, p => p.item.id === item.id);
-        triggerRef(videoSources);
-        break;
-    }
-  };
+  function removeSource(item: SubscribeItem) {
+    removeFromSource(item.id, item.type);
+  }
 
   const addSubscribeSourceAction = async (
     url: string,
     raise: boolean = false,
   ): Promise<boolean> => {
+    const current = currentAccountGuard();
     const t = displayStore.showToast();
     try {
       const subscribeResponse = await fetch(url);
@@ -629,6 +608,8 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
           = oldSource?.detail.urls.find(s => s.id === item.id)?.disable
             || false;
       });
+      if (!current())
+        return false;
       addSubscribeSource(source);
       if (oldSource)
         invalidateSourceItems(source.detail.urls);
@@ -648,45 +629,18 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     }
   };
 
-  const removeFromSource = (itemId: string, sourceType: SourceType) => {
+  function removeFromSource(itemId: string, sourceType: SourceType) {
     extensionStore.deleteSourceClass(itemId);
     forgetHomeRecommend(itemId);
-    switch (sourceType) {
-      case SourceType.Photo:
-        _.remove(
-          photoStore.photoSources,
-          source => source.item.id === itemId,
-        );
-        triggerRef(photoSources);
-        break;
-      case SourceType.Song:
-        _.remove(songStore.songSources, source => source.item.id === itemId);
-        triggerRef(songSources);
-        break;
-      case SourceType.Book:
-        _.remove(bookStore.bookSources, source => source.item.id === itemId);
-        triggerRef(bookSources);
-        break;
-      case SourceType.Comic:
-        _.remove(
-          comicStore.comicSources,
-          source => source.item.id === itemId,
-        );
-        triggerRef(comicSources);
-        break;
-      case SourceType.Video:
-        _.remove(
-          videoStore.videoSources,
-          source => source.item.id === itemId,
-        );
-        triggerRef(videoSources);
-        break;
-    }
-  };
+    const list = sourceLists.get(sourceType);
+    if (list)
+      list.value = list.value.filter(source => source.item.id !== itemId);
+  }
 
   const addMarketSource = async (
     marketSource: MarketSource,
   ): Promise<boolean> => {
+    const current = currentAccountGuard();
     let needPermission = true;
     const { userInfo } = storeToRefs(serverStore);
     const permissions = normalizeMarketSourcePermissions(
@@ -798,6 +752,8 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
           = oldSource?.detail.urls.find(s => s.id === item.id)?.disable
             || false;
       });
+      if (!current())
+        return false;
       addSubscribeSource(source);
       if (oldSource)
         invalidateSourceItems(source.detail.urls);
@@ -819,6 +775,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     if (!path) {
       return false;
     }
+    const current = currentAccountGuard();
     let content: string;
     try {
       content = await fs.readTextFile(path);
@@ -840,6 +797,13 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     };
     try {
       let sourceType: SourceType | undefined;
+      const {
+        loadBookExtensionString,
+        loadComicExtensionString,
+        loadPhotoExtensionString,
+        loadSongExtensionString,
+        loadVideoExtensionString,
+      } = await import('@wuji-tauri/source-extension');
       let extensionClass: any;
       for (const [t, f] of [
         [SourceType.Photo, loadPhotoExtensionString],
@@ -878,6 +842,8 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
         }
       }
       source.detail.urls.push(item);
+      if (!current())
+        return false;
       addSubscribeSource(source);
       loadSubscribeSources();
       return true;
@@ -906,7 +872,10 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     const skippedExclusive: string[] = [];
     const unavailable: string[] = [];
 
+    const current = currentAccountGuard();
     const update = async (source: SubscribeSource) => {
+      if (!current())
+        return;
       const url = source.url;
       const sourceName = source.detail?.name || url;
       try {
@@ -922,6 +891,8 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
               source.detail.id,
               { silent: true },
             );
+            if (!current())
+              return;
             if (result.unavailable) {
               unavailable.push(sourceName);
               return;
@@ -992,84 +963,37 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
   };
 
   function addToSource(source: Source, load: boolean = false) {
+    const type = source.item.type.toLowerCase();
+    const list = sourceLists.get(type);
+    if (!list)
+      return;
     extensionStore.deleteSourceClass(source.item.id);
-    let index: number;
-    switch (source.item.type.toLowerCase()) {
+    const existing = list.value.find(entry => entry.item.id === source.item.id);
+    if (existing)
+      existing.item = source.item;
+    else
+      list.value.push(source);
+    triggerRef(list);
+
+    if (!load)
+      return;
+    const target = existing || source;
+    switch (type) {
       case SourceType.Photo:
-        index = photoStore.photoSources.findIndex(
-          item => item.item.id === source.item.id,
-        );
-        if (index !== -1) {
-          photoStore.photoSources[index].item = source.item;
-        }
-        else {
-          photoStore.photoSources.push(source);
-        }
-        triggerRef(photoSources);
-        if (load) {
-          photoStore.photoRecommendList(source);
-        }
+        photoStore.photoRecommendList(target);
         break;
       case SourceType.Song:
-        index = songStore.songSources.findIndex(
-          item => item.item.id === source.item.id,
-        );
-        if (index !== -1) {
-          songStore.songSources[index].item = source.item;
-        }
-        else {
-          songStore.songSources.push(source);
-        }
-        triggerRef(songSources);
-        if (load) {
-          songStore.songRecommendPlayist(source);
-          songStore.songRecommendSong(source);
-        }
+        songStore.songRecommendPlayist(target);
+        songStore.songRecommendSong(target);
         break;
       case SourceType.Book:
-        index = bookStore.bookSources.findIndex(
-          item => item.item.id === source.item.id,
-        );
-        if (index !== -1) {
-          bookStore.bookSources[index].item = source.item;
-        }
-        else {
-          bookStore.bookSources.push(source);
-        }
-        triggerRef(bookSources);
-        if (load) {
-          bookStore.bookRecommendList(source);
-        }
+        bookStore.bookRecommendList(target);
         break;
       case SourceType.Comic:
-        index = comicStore.comicSources.findIndex(
-          item => item.item.id === source.item.id,
-        );
-        if (index !== -1) {
-          comicStore.comicSources[index].item = source.item;
-        }
-        else {
-          comicStore.comicSources.push(source);
-        }
-        triggerRef(comicSources);
-        if (load) {
-          comicStore.comicRecommendList(source);
-        }
+        comicStore.comicRecommendList(target);
         break;
       case SourceType.Video:
-        index = videoStore.videoSources.findIndex(
-          item => item.item.id === source.item.id,
-        );
-        if (index !== -1) {
-          videoStore.videoSources[index].item = source.item;
-        }
-        else {
-          videoStore.videoSources.push(source);
-        }
-        triggerRef(videoSources);
-        if (load) {
-          videoStore.videoRecommendList(source);
-        }
+        videoStore.videoRecommendList(target);
         break;
     }
   }
@@ -1081,98 +1005,33 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
    * @param _loadDelay 兼容旧调用，已忽略
    */
   function loadSubscribeSources(_load?: boolean, _loadDelay = 2000) {
-    const added: string[] = [];
-    const existingIds = new Set(
-      [
-        ...photoStore.photoSources,
-        ...songStore.songSources,
-        ...bookStore.bookSources,
-        ...comicStore.comicSources,
-        ...videoStore.videoSources,
-      ].map(source => source.item.id),
-    );
+    const enabled = new Map<string, SubscribeItem[]>();
     for (const source of subscribeSources.value) {
-      if (source.detail) {
-        for (const item of source.detail.urls) {
-          if (!item.disable) {
-            const isNew = !existingIds.has(item.id);
-            addToSource({ item }, false);
-            added.push(item.id);
-            // 重新启用（运行时里还没有）时，回到首页需要重新拉取
-            if (isNew)
-              invalidateHomeRecommend(item.id);
-          }
-        }
+      for (const item of source.detail?.urls || []) {
+        if (item.disable)
+          continue;
+        const type = item.type.toLowerCase();
+        const items = enabled.get(type) || [];
+        items.push(item);
+        enabled.set(type, items);
       }
     }
-    const allSources = [
-      ...photoStore.photoSources,
-      ...songStore.songSources,
-      ...bookStore.bookSources,
-      ...comicStore.comicSources,
-      ...videoStore.videoSources,
-    ];
-    for (const source of allSources) {
-      if (!added.includes(source.item.id)) {
-        if (source.item.id.includes('test')) {
-          continue;
-        }
-        removeFromSource(source.item.id, source.item.type);
+    for (const [type, list] of sourceLists) {
+      const changes = reconcileSourceList(list.value, enabled.get(type) || []);
+      for (const id of changes.removed) {
+        extensionStore.deleteSourceClass(id);
+        forgetHomeRecommend(id);
       }
+      for (const id of changes.updated) {
+        extensionStore.deleteSourceClass(id);
+        invalidateHomeRecommend(id);
+      }
+      for (const id of changes.added)
+        invalidateHomeRecommend(id);
+      if (changes.sources !== list.value)
+        list.value = changes.sources;
     }
   }
-
-  const parseStoredSubscribeSources = (
-    raw: unknown,
-  ): SubscribeSource[] | null => {
-    if (raw == null || raw === '') {
-      return null;
-    }
-    try {
-      let value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      // 兼容历史双重 JSON.stringify
-      if (typeof value === 'string') {
-        value = JSON.parse(value);
-      }
-      return Array.isArray(value) ? (value as SubscribeSource[]) : null;
-    }
-    catch {
-      return null;
-    }
-  };
-
-  const hydrateSubscribeSources = async () => {
-    if (subscribeSources.value.length > 0) {
-      return true;
-    }
-    let raw: string | null = null;
-    try {
-      raw = await storage.getItem('subscribeSources');
-    }
-    catch (error) {
-      console.error('[subscribeSource] failed to read persisted sources', error);
-      return storage.loaded;
-    }
-    if (subscribeSources.value.length > 0) {
-      return true;
-    }
-    const persisted = parseStoredSubscribeSources(raw);
-    if (persisted) {
-      if (persisted.length > 0) {
-        subscribeSources.value = persisted;
-      }
-      return true;
-    }
-    // 磁盘有数据但尚未写入响应式变量时，再等一轮 hydrate，避免误判为空
-    if (raw) {
-      const deadline = Date.now() + 3000;
-      while (subscribeSources.value.length === 0 && Date.now() < deadline) {
-        await sleep(50);
-      }
-      return subscribeSources.value.length > 0 || storage.loaded;
-    }
-    return storage.loaded;
-  };
 
   const onLoaded = async () => {
     if (isLoaded.value) {
@@ -1184,14 +1043,14 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     }
     loadingPromise = (async () => {
       isLoading.value = true;
-      const storageReady = await hydrateSubscribeSources();
+      await waitForAccount();
       await enforceExclusiveSourceAccess();
       // 仅注入已启用源到运行时；推荐内容由各列表页首次进入时按需加载
       loadSubscribeSources();
       void syncExclusiveSourceAccess();
 
       // 存储尚未就绪时不要把「尚未 hydrate」当成没有源
-      if (storageReady && subscribeSources.value.length === 0) {
+      if (subscribeSources.value.length === 0) {
         startupDialogActive.value = true;
         void showConfirmDialog({
           title: '提示',
@@ -1203,27 +1062,20 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
               if (source) {
                 const success = await addMarketSource(source);
                 if (!success) {
-                  showToast('请手动在 订阅源市场 导入');
+                  showToast('请在订阅源市场手动导入');
                 }
                 else {
-                  showSuccessToast('默认源已导入');
-                  try {
-                    const followUp = await showConfirmDialog({
-                      title: '提示',
-                      message: '您可以在 订阅源市场 添加更多订阅源',
-                      confirmButtonText: '去添加',
-                    });
-                    if (followUp === 'confirm') {
-                      router.push({ name: 'SourceMarket' });
-                    }
-                  }
-                  catch {
-                    // 用户取消二次提示
-                  }
+                  showSuccessToast('默认源已导入，可在订阅源市场添加更多');
                 }
               }
-              else {
-                await sleep(2000);
+              else if (!serverStore.sessionExpired) {
+                await showConfirmDialog({
+                  title: '默认订阅源暂不可用',
+                  message: '可以前往订阅源市场，选择其他订阅包导入。',
+                  confirmButtonText: '前往市场',
+                  cancelButtonText: '稍后再说',
+                });
+                await router.push({ name: 'SourceMarket' });
               }
             }
           })
@@ -1312,12 +1164,13 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
 
   watch(
     [
+      () => accountReady.value,
       () => serverStore.isVip,
       () => serverStore.isPro,
       () => serverStore.userInfo,
     ],
     () => {
-      if (!isLoaded.value)
+      if (!accountReady.value || !isLoaded.value)
         return;
       if (serverStore.sessionExpired)
         return;

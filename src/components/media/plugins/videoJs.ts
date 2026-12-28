@@ -31,7 +31,6 @@ class VideoJsPlugin extends BasePlugin {
     if (!url)
       return;
     const mimeType = toVideoJsMimeType(type);
-    console.log('videojs load url', url, type ? `(type: ${type})` : '');
     if (mimeType) {
       this.videoPlayer?.src({
         src: url,
@@ -64,6 +63,8 @@ class VideoJsPlugin extends BasePlugin {
     this.videoPlayer = VideoJs(this.player.video as Element, {
       controlBar: false,
       controls: false,
+      // 控制条由 xgplayer 管理，避免 Video.js 空闲后拦截首次 mousemove。
+      inactivityTimeout: 0,
     });
     this.applyCrossOrigin(this.url);
     this.bindVideoJsErrors();
@@ -88,9 +89,10 @@ class VideoJsPlugin extends BasePlugin {
   }
 
   destroy() {
-    this.videoPlayer?.src([]);
-    this.videoPlayer?.dispose();
+    const player = this.videoPlayer;
     this.videoPlayer = undefined;
+    if (player && !player.isDisposed())
+      player.dispose();
   }
 }
 

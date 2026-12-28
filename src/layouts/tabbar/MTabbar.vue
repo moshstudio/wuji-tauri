@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { getSourceTypeTheme } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { set_screen_orientation } from 'tauri-plugin-commands-api';
-import { computed, onMounted, reactive, watch } from 'vue';
+import { computed, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import GlobalAnnouncementBar from '@/components/announcement/GlobalAnnouncementBar.vue';
 import GlobalToastProgress from '@/components/GlobalToastProgress.vue';
 import { useDisplayStore } from '@/store';
 import { useBackStore } from '@/store/backStore';
+import { useTabPages } from './useTabPages';
 
 const backStore = useBackStore();
 const displayStore = useDisplayStore();
@@ -15,56 +15,15 @@ const displayStore = useDisplayStore();
 const route = useRoute();
 const router = useRouter();
 
-const { photoPath, songPath, bookPath, comicPath, videoPath, tabBarPages }
-  = storeToRefs(displayStore);
-const _pages = reactive({
-  Photo: {
-    name: 'Photo',
-    icon: 'photo-o',
-    selectedIcon: 'photo',
-    to: photoPath,
-  },
-  Song: {
-    name: 'Song',
-    icon: 'music-o',
-    selectedIcon: 'music',
-    to: songPath,
-  },
-  Book: {
-    name: 'Book',
-    icon: 'bookmark-o',
-    selectedIcon: 'bookmark',
-    to: bookPath,
-  },
-  Comic: {
-    name: 'Comic',
-    icon: 'comment-circle-o',
-    selectedIcon: 'comment-circle',
-    to: comicPath,
-  },
-  Video: {
-    name: 'Video',
-    icon: 'video-o',
-    selectedIcon: 'video',
-    to: videoPath,
-  },
-});
-const pages = computed(() => {
-  return tabBarPages.value
-    .filter(page => page.enable && page.name !== 'Home')
-    .map((page) => {
-      const p = _pages[page.name as keyof typeof _pages];
-      return {
-        ...p,
-        theme: getSourceTypeTheme(page.name),
-      };
-    });
-});
+const { photoPath, songPath, bookPath, comicPath, videoPath } = storeToRefs(displayStore);
+const pages = useTabPages();
 
 function resolveTabIndex(pathName: string | symbol | undefined | null): number {
   if (typeof pathName !== 'string') {
     return 0;
   }
+  if (pathName === 'Home')
+    return pages.value.findIndex(page => page.name === 'Home');
   if (pathName.startsWith('Photo')) {
     return pages.value.findIndex(page => page.name === 'Photo');
   }
@@ -90,7 +49,7 @@ const activeTabIndex = computed(() => {
 });
 
 function syncTabPaths(newPath?: string) {
-  newPath ||= route.path;
+  newPath ||= route.fullPath;
   displayStore.routerCurrPath = newPath;
   const pathName = route.name;
   if (typeof pathName !== 'string') {
@@ -129,7 +88,7 @@ async function onTabItemClick(index: number) {
 }
 
 watch(
-  [() => route.path, pages],
+  [() => route.fullPath, pages],
   async ([newPath]) => {
     syncTabPaths(newPath);
   },
@@ -149,7 +108,7 @@ window.androidBackCallback = () => backStore.back();
 
 <template>
   <div
-    class="flex h-screen w-screen flex-col overflow-hidden bg-[var(--van-background-2)]"
+    class="mobile-layout flex h-screen w-screen flex-col overflow-hidden bg-[var(--van-background-2)]"
   >
     <div class="content flex h-full w-full flex-grow flex-col overflow-hidden">
       <GlobalAnnouncementBar />
@@ -173,22 +132,19 @@ window.androidBackCallback = () => backStore.back();
       >
         <van-tabbar-item
           v-for="(page, index) in pages"
-          :key="index"
+          :key="page.name"
+          :aria-label="page.theme.label"
+          :style="{ '--accent': page.theme.textColor }"
           @click="onTabItemClick(index)"
         >
           <template #icon>
             <van-icon
               :name="activeTabIndex === index ? page.selectedIcon : page.icon"
-              class="mtabbar-icon"
-              :class="[
-                activeTabIndex === index
-                  ? 'mtabbar-icon--active'
-                  : 'mtabbar-icon--inactive',
-              ]"
               :color="activeTabIndex === index ? page.theme.textColor : 'inherit'"
               size="20"
             />
           </template>
+          {{ page.theme.label }}
         </van-tabbar-item>
       </van-tabbar>
     </transition>
@@ -204,42 +160,14 @@ window.androidBackCallback = () => backStore.back();
 </template>
 
 <style scoped lang="less">
-.slide-enter-active {
-  transition: all 0.3s ease-out;
+.mtabbar-root {
+  --van-tabbar-item-text-color: var(--van-text-color-2);
+  --van-tabbar-item-font-size: var(--media-label-size);
+  --van-tabbar-item-line-height: 16px;
+  --van-tabbar-item-icon-margin-bottom: 3px;
 }
-.slide-leave-active {
-  transition: all 0.3s ease-in;
-}
-.slide-enter-from {
-  transform: translateX(20px);
-  opacity: 0;
-}
-.slide-leave-to {
-  transform: translateX(-20px);
-  opacity: 0;
-}
-
-:deep(.van-tabbar-item) {
-  transition:
-    background-color 0.18s ease-out,
-    transform 0.18s ease-out;
-}
-
-.mtabbar-icon {
-  transition:
-    transform 0.18s ease-out,
-    color 0.18s ease-out,
-    opacity 0.18s ease-out,
-    text-shadow 0.18s ease-out;
-}
-
-.mtabbar-icon--inactive {
-  opacity: 0.7;
-}
-
-.mtabbar-icon--active {
-  opacity: 1;
-  transform: scale(1.05);
-  text-shadow: 0 0 6px rgb(from var(--van-text-color) r g b / 35%);
+:deep(.van-tabbar-item--active) {
+  color: var(--accent);
+  font-weight: 600;
 }
 </style>

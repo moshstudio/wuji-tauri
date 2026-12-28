@@ -1,85 +1,25 @@
 <script setup lang="ts">
-import { Icon } from '@iconify/vue';
-import { getSourceTypeTheme } from '@wuji-tauri/components';
+import { useElementSize } from '@vueuse/core';
 import { storeToRefs } from 'pinia';
-import { computed, reactive, ref, watch } from 'vue';
+import { provide, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import GlobalAnnouncementBar from '@/components/announcement/GlobalAnnouncementBar.vue';
 import WLoginButton from '@/components/button/WLoginButton.vue';
 import GlobalToastProgress from '@/components/GlobalToastProgress.vue';
 import { router } from '@/router';
 import { useDisplayStore, useServerStore } from '@/store';
+import { sidebarWidthKey } from './context';
+import { useTabPages } from './useTabPages';
 
 const displayStore = useDisplayStore();
 const serverStore = useServerStore();
 
-const homePath = ref('/home');
-const {
-  photoPath,
-  songPath,
-  bookPath,
-  comicPath,
-  videoPath,
-  tabBarPages,
-  showTabBar,
-} = storeToRefs(displayStore);
-interface TabPage {
-  name: string;
-  icon: string;
-  selectedIcon: string;
-  to: string;
-}
+const sidebar = ref<HTMLElement>();
+const { width: sidebarWidth } = useElementSize(sidebar, undefined, { box: 'border-box' });
+provide(sidebarWidthKey, sidebarWidth);
 
-const _pages: Record<string, TabPage> = reactive({
-  Home: {
-    name: 'Home',
-    icon: 'wap-home-o',
-    selectedIcon: 'wap-home',
-    to: homePath,
-  },
-  Photo: {
-    name: 'Photo',
-    icon: 'photo-o',
-    selectedIcon: 'photo',
-    to: photoPath,
-  },
-  Song: {
-    name: 'Song',
-    icon: 'music-o',
-    selectedIcon: 'music',
-    to: songPath,
-  },
-  Book: {
-    name: 'Book',
-    icon: 'bookmark-o',
-    selectedIcon: 'bookmark',
-    to: bookPath,
-  },
-  Comic: {
-    name: 'Comic',
-    icon: 'comment-circle-o',
-    selectedIcon: 'comment-circle',
-    to: comicPath,
-  },
-  Video: {
-    name: 'Video',
-    icon: 'video-o',
-    selectedIcon: 'video',
-    to: videoPath,
-  },
-});
-const pages = computed(() => {
-  return tabBarPages.value
-    .filter(page => page.enable)
-    .map((page) => {
-      const p = _pages[page.name as keyof typeof _pages];
-      return {
-        ...p,
-        theme: getSourceTypeTheme(page.name),
-      };
-    });
-});
-
+const { photoPath, songPath, bookPath, comicPath, videoPath, showTabBar } = storeToRefs(displayStore);
+const pages = useTabPages();
 const activeKey = ref('0');
 
 const route = useRoute();
@@ -115,14 +55,14 @@ const settingActions: PopoverAction[] = [
 const sourceActions: PopoverAction[] = [
   {
     text: '管理订阅源',
-    color: '#1989fa',
+    color: 'var(--van-primary-color)',
     onClick: () => {
       router.push({ name: 'SourceManage' });
     },
   },
   {
     text: '订阅源市场',
-    color: '#07c160',
+    color: 'var(--van-success-color)',
     onClick: () => {
       router.push({ name: 'SourceMarket' });
     },
@@ -139,7 +79,7 @@ function onClickAction(action: PopoverAction) {
 }
 
 function updateActiveKey(newPath?: string) {
-  newPath ||= route.path;
+  newPath ||= route.fullPath;
   displayStore.routerCurrPath = newPath;
   const pathName = route.name;
   if (typeof pathName !== 'string')
@@ -189,7 +129,7 @@ function updateActiveKey(newPath?: string) {
 }
 
 watch(
-  [() => route.path, pages],
+  [() => route.fullPath, pages],
   ([newPath, _newPages]) => {
     updateActiveKey(newPath);
   },
@@ -201,38 +141,43 @@ watch(
   <div class="flex h-screen w-screen bg-[var(--van-background-2)]">
     <transition
       enter-active-class="transition-all duration-100 ease-out"
-      enter-from-class="opacity-0 transform translate-x-[-50px]"
+      enter-from-class="opacity-0 transform -translate-x-full"
       enter-to-class="opacity-100 transform translate-x-0"
       leave-active-class="transition-all duration-100 ease-in absolute"
       leave-from-class="opacity-100 transform translate-x-0"
-      leave-to-class="opacity-0 transform translate-x-[-50px]"
+      leave-to-class="opacity-0 transform -translate-x-full"
     >
       <div
         v-show="showTabBar"
-        class="sidebar z-[1002] flex w-[50px] flex-col bg-[var(--van-background)]"
+        ref="sidebar"
+        class="sidebar z-[1002] flex w-[64px] shrink-0 flex-col bg-[--van-background]"
       >
+        <button
+          class="flex h-12 shrink-0 items-center justify-center text-[--van-text-color-2]"
+          title="全局搜索 (Ctrl + K)" aria-label="全局搜索" @click="router.push({ name: 'GlobalSearch' })"
+        >
+          <van-icon name="search" size="20" />
+        </button>
         <van-sidebar v-model="activeKey" class="grow">
           <van-sidebar-item
             v-for="(page, index) in pages"
-            :key="index"
+            :key="page.name"
+            :title="`${page.theme.label} (Alt + ${index + 1})`"
+            :aria-label="page.theme.label"
             :to="page.to"
+            :style="{ '--accent': page.theme.textColor }"
           >
             <template #title>
               <van-icon
                 :name="activeKey === `${index}` ? page.selectedIcon : page.icon"
-                class="wtabbar-icon"
-                :class="[
-                  activeKey === `${index}`
-                    ? 'wtabbar-icon--active'
-                    : 'wtabbar-icon--inactive',
-                ]"
                 :color="activeKey === `${index}` ? page.theme.textColor : 'inherit'"
-                size="22"
+                size="20"
               />
+              <span class="tab-label">{{ page.theme.label }}</span>
             </template>
           </van-sidebar-item>
         </van-sidebar>
-        <div class="flex flex-col items-center justify-center gap-4 pb-2">
+        <div class="flex flex-col items-center justify-center gap-2 pb-2">
           <WLoginButton :user-info="serverStore.userInfo" />
           <van-popover
             v-model:show="showSettingPopover"
@@ -241,12 +186,9 @@ watch(
             @select="onClickAction"
           >
             <template #reference>
-              <Icon
-                icon="lets-icons:setting-line"
-                width="26px"
-                height="26px"
-                class="cursor-pointer text-[var(--van-text-color)] hover:scale-105"
-              />
+              <button class="media-tool" aria-label="设置" :aria-expanded="showSettingPopover">
+                <van-icon name="setting-o" size="20" />
+              </button>
             </template>
           </van-popover>
           <van-popover
@@ -256,12 +198,9 @@ watch(
             @select="onClickAction"
           >
             <template #reference>
-              <Icon
-                icon="ant-design:appstore-add-outlined"
-                width="26px"
-                height="26px"
-                class="cursor-pointer text-[var(--van-text-color)] hover:scale-105"
-              />
+              <button class="media-tool" aria-label="订阅源" :aria-expanded="showSourcePopover">
+                <van-icon name="apps-o" size="20" />
+              </button>
             </template>
           </van-popover>
         </div>
@@ -289,69 +228,44 @@ watch(
   font-size: 12px;
 }
 
-body {
-  width: 100vw;
-  height: 100vh;
-  // 不滚动且不显示滚动条
-  overflow: hidden;
-  -ms-overflow-style: none;
-}
-
 .sidebar {
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  box-shadow: 4px 0 12px rgba(0, 0, 0, 0.14);
-  border-right: 1px solid rgb(from var(--van-text-color) r g b / 6%);
+  --van-sidebar-background: transparent;
+  --van-sidebar-active-color: transparent;
+  --van-sidebar-text-color: var(--van-text-color-2);
+  border-right: 1px solid var(--van-border-color);
 }
-
-:deep(.van-sidebar) {
-  width: 50px;
-}
-
+:deep(.van-sidebar) { width: 100%; min-height: 0; }
 :deep(.van-sidebar-item) {
-  padding: 12px;
-  position: relative;
   display: flex;
   justify-content: center;
-  transition:
-    background-color 0.16s ease-out,
-    transform 0.16s ease-out;
+  padding: 11px 0;
 }
-
-:deep(.van-sidebar-item:hover) {
-  background-color: rgb(from var(--van-text-color) r g b / 4%);
+:deep(.van-sidebar-item__text) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--media-label-size);
+  line-height: 16px;
+}
+@media (max-height: 590px) {
+  .tab-label { display: none; }
+}
+@media (hover: hover) and (pointer: fine) {
+  :deep(.van-sidebar-item:not(.van-sidebar-item--select, .van-sidebar-item--disabled):hover) {
+    background-color: color-mix(in srgb, var(--accent) 8%, var(--van-background-2));
+  }
 }
 
 :deep(.van-sidebar-item--select) {
-  background-color: rgb(from var(--van-text-color) r g b / 6%);
+  background-color: transparent;
+  color: var(--accent);
 }
 
 :deep(.van-sidebar-item--select::before) {
   width: 3px;
   border-radius: 999px;
-  background: var(--van-primary-color);
-}
-
-.wtabbar-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 6px;
-  transition:
-    background-color 0.16s ease-out,
-    box-shadow 0.16s ease-out,
-    transform 0.16s ease-out,
-    color 0.16s ease-out,
-    opacity 0.16s ease-out;
-}
-
-.wtabbar-icon--inactive {
-  opacity: 0.7;
-}
-
-.wtabbar-icon--active {
-  opacity: 1;
-  transform: scale(1.05);
+  background: var(--accent);
 }
 
 .van-toast .van-toast__icon {

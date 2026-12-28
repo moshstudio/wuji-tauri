@@ -575,13 +575,13 @@ async function handleSaveMarket(data: { id: string; name: string }) {
 </script>
 
 <template>
-  <div class="relative flex h-full w-full flex-col overflow-hidden">
+  <div class="media-page relative flex h-full w-full flex-col overflow-hidden">
     <WNavbar title="创建订阅源" />
     <div
-      class="container flex h-full w-full min-w-full flex-grow gap-1 overflow-hidden bg-[var(--van-background-2)]"
+      class="container flex h-full w-full min-w-full flex-grow overflow-hidden bg-[var(--van-background-2)]"
     >
       <div
-        class="page-select flex h-full w-[120px] flex-shrink-0 flex-col gap-2 overflow-y-auto"
+        class="page-select flex h-full w-[120px] flex-shrink-0 lg:w-[144px] flex-col gap-2 overflow-y-auto"
       >
         <van-button size="small" @click="showTypePicker = true">
           {{ form[showingType].chineseName }}
@@ -591,23 +591,15 @@ async function handleSaveMarket(data: { id: string; name: string }) {
           class="mode-toggle flex overflow-hidden rounded"
         >
           <button
-            class="mode-btn flex-1 py-1 text-xs transition-colors"
-            :class="
-              form.video.mode !== 'cms'
-                ? 'bg-[var(--van-primary-color)] text-white'
-                : 'bg-[var(--van-gray-2)] text-[var(--van-text-color)]'
-            "
+            class="mode-btn min-h-8 flex-1 py-1 text-[13px]"
+            :aria-pressed="form.video.mode !== 'cms'"
             @click="toggleVideoMode('custom')"
           >
             自定义
           </button>
           <button
-            class="mode-btn flex-1 py-1 text-xs transition-colors"
-            :class="
-              form.video.mode === 'cms'
-                ? 'bg-[var(--van-primary-color)] text-white'
-                : 'bg-[var(--van-gray-2)] text-[var(--van-text-color)]'
-            "
+            class="mode-btn min-h-8 flex-1 py-1 text-[13px]"
+            :aria-pressed="form.video.mode === 'cms'"
             @click="toggleVideoMode('cms')"
           >
             CMS
@@ -618,19 +610,17 @@ async function handleSaveMarket(data: { id: string; name: string }) {
           :key="page.type"
           :icon="page.passed ? 'success' : ''"
           size="small"
-          class="border-none"
-          :type="selectedPage === page.type ? 'primary' : 'default'"
+          class="editor-step"
+          :aria-current="selectedPage === page.type ? 'step' : undefined"
           @click="selectedPage = page.type"
         >
-          <span :class="selectedPage === page.type ? 'text-white' : ''">
-            {{ page.chineseName }}
-          </span>
+          {{ page.chineseName }}
         </van-button>
       </div>
 
       <div class="flex h-full flex-1 flex-grow flex-col overflow-hidden">
         <div
-          class="flex items-center justify-start gap-2 rounded bg-gray-900 px-2 py-1.5"
+          class="flex flex-wrap items-center justify-start gap-2 border-b border-[--van-border-color] px-3 py-2.5 lg:gap-3"
         >
           <!-- 按钮组 -->
           <van-button
@@ -672,12 +662,12 @@ async function handleSaveMarket(data: { id: string; name: string }) {
       <Guide v-model:show="showGuide" :content="guideContent" />
       <div
         v-if="showPreview"
-        class="flex h-full w-[25%] flex-shrink-0 flex-col overflow-hidden border-l border-gray-500/50 text-[--van-text-color]"
+        class="flex h-full w-[25%] flex-shrink-0 flex-col overflow-hidden border-l border-[--van-border-color] text-[--van-text-color]"
       >
         <div
-          class="flex h-[40px] flex-shrink-0 items-center justify-between border-b border-gray-200 px-2 text-[--van-text-color]"
+          class="flex h-[40px] flex-shrink-0 items-center justify-between border-b border-[--van-border-color] px-2 text-[--van-text-color]"
         >
-          <div class="text-base font-semibold">
+          <div class="media-title">
             运行结果
           </div>
           <van-icon
@@ -747,6 +737,7 @@ async function handleSaveMarket(data: { id: string; name: string }) {
     <van-action-sheet
       v-model:show="showTypePicker"
       v-model:value="form[showingType].chineseName"
+      class="media-sheet"
       :actions="typePickerActions"
       cancel-text="取消"
       title="更多选项"
@@ -783,31 +774,42 @@ async function handleSaveMarket(data: { id: string; name: string }) {
 
 <style scoped lang="less">
 .mode-toggle {
-  border: 1px solid var(--van-gray-4);
+  border: 1px solid var(--media-outline);
 
   .mode-btn {
     border: none;
     cursor: pointer;
     font-weight: 500;
     line-height: 1.4;
-    outline: none;
+    color: var(--van-text-color);
+    background: var(--media-field);
+
+    &[aria-pressed="true"] {
+      color: white;
+      background: var(--media-solid);
+    }
 
     &:first-child {
-      border-right: 1px solid var(--van-gray-4);
-    }
-
-    &:hover {
-      opacity: 0.85;
-    }
-
-    &:active {
-      opacity: 0.7;
+      border-right: 1px solid var(--media-outline);
     }
   }
 }
 
 .page-select {
-  padding: 8px 6px;
+  padding: 12px 10px;
+  border-right: 1px solid var(--van-border-color);
+  background: var(--van-background);
+
+  .editor-step {
+    border: 0;
+    background: transparent;
+    :deep(.van-button__content) { justify-content: flex-start; }
+    &[aria-current] {
+      background: var(--media-selected);
+      box-shadow: inset 3px 0 var(--van-primary-color);
+      :deep(.van-button__text) { color: var(--van-primary-color); font-weight: 600; }
+    }
+  }
 
   .van-button {
     flex-shrink: 0;

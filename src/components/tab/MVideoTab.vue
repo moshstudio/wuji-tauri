@@ -4,10 +4,10 @@ import type {
   VideoList,
 } from '@wuji-tauri/source-extension';
 import type { VideoSource } from '@/types';
-import { MVideoCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { ref, watch } from 'vue';
-import ResponsiveGrid2 from '@/components/grid/ResponsiveGrid2.vue';
+import MediaGrid from '@/components/grid/MediaGrid.vue';
+import PosterCard from '@/components/grid/PosterCard.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
 import { useDisplayStore } from '@/store';
 
@@ -125,14 +125,15 @@ watch(
       >
         暂无数据
       </div>
-      <ResponsiveGrid2 v-else min-width="80" max-width="100">
-        <template
+      <MediaGrid v-else kind="video">
+        <PosterCard
           v-for="(video, videoIndex) in item.list"
           :key="source.item.id + videoIndex.toString() + video.id"
-        >
-          <MVideoCard :video="video" :click="toDetail" />
-        </template>
-      </ResponsiveGrid2>
+          kind="video"
+          :item="video"
+          @click="toDetail(video)"
+        />
+      </MediaGrid>
       <van-row
         v-if="
           (paginationPosition === 'bottom' || paginationPosition === 'both')
@@ -173,14 +174,15 @@ watch(
     >
       暂无数据
     </div>
-    <ResponsiveGrid2 v-else min-width="80" max-width="100">
-      <template
+    <MediaGrid v-else kind="video">
+      <PosterCard
         v-for="(video, videoIndex) in source.list.list"
         :key="source.item.id + videoIndex.toString() + video.id"
-      >
-        <MVideoCard :video="video" :click="toDetail" />
-      </template>
-    </ResponsiveGrid2>
+        kind="video"
+        :item="video"
+        @click="toDetail(video)"
+      />
+    </MediaGrid>
     <van-row
       v-if="
         (paginationPosition === 'bottom' || paginationPosition === 'both')

@@ -1,8 +1,6 @@
 import type {
   BookItem,
-  BookSource,
   ComicItem,
-  ComicSource,
   PhotoItem,
   PhotoSource,
   PlaylistInfo,
@@ -17,33 +15,26 @@ import { listen } from '@tauri-apps/api/event';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
 import { type as osType } from '@tauri-apps/plugin-os';
-import { cachedFetch } from '@wuji-tauri/fetch';
 import { defineStore } from 'pinia';
 import {
-  showConfirmDialog,
   showFailToast,
   showLoadingToast,
   showSuccessToast,
   showToast,
 } from 'vant';
-import { ref, toRef, watch } from 'vue';
+import { computed, ref, toRef, watch } from 'vue';
 import { router } from '@/router';
 import {
   invokePlugin,
   TASK_PREFIX,
 } from '@/store/download/utils';
 import { bytesToSize, sanitizePathName } from '@/utils';
+import { alignVideoUrlForDownload } from '@/utils/videoDownloadProxy';
+import { resolveVideoEpisodeUrl } from '@/utils/videoPlayResolver';
 import { showVipDialog } from '@/utils/vip';
-import {
-  getBookSavePath,
-  getBookTaskId,
-  runBookFetcher,
-} from './download/fetchers/book';
-import {
-  getComicSavePath,
-  getComicTaskId,
-  runComicFetcher,
-} from './download/fetchers/comic';
+import { askDownloadChoice } from './download/conflict';
+import { runBookFetcher } from './download/fetchers/book';
+import { runComicFetcher } from './download/fetchers/comic';
 import {
   getMusicPlaylistTaskId,
   getMusicSavePath,
@@ -60,12 +51,10 @@ import {
 import {
   doRunVideoCollectionFetcher,
   getVideoCollectionSavePath,
-  getVideoCollectionTaskId,
   getVideoSavePath,
-  getVideoTaskId,
 } from './download/fetchers/video';
-import { alignVideoUrlForDownload } from '@/utils/videoDownloadProxy';
-import { resolveVideoEpisodeUrl } from '@/utils/videoPlayResolver';
+import { downloadState } from './download/progress';
+import { resolveDownloadPlaylist, resolveSingleEpisode, selectionKey, snapshotChapters, snapshotEpisodes } from './download/selection';
 import { useServerStore } from './serverStore';
 import { useSettingStore } from './settingStore';
 import { useSongCacheStore } from './songCacheStore';
@@ -76,12 +65,17 @@ import { useStore } from './store';
 export const useDownloadStore = defineStore('download', () => {
   // --- State ---
   const tasks = ref<DownloadTask[]>([]);
-  const initialized = ref(false);
+  const byId = computed(() => new Map(tasks.value.map(task => [task.id, task])));
+  const removed = new Set<string>();
+  let changesDuringRead: Set<string> | undefined;
+  let reading = Promise.resolve();
+  let initialization: Promise<void> | undefined;
   const runningFetchers = new Set<string>();
+  const resuming = new Set<string>();
   // 网速统计状态
   const trafficMap = new Map<
     string,
-    { lastSize: number; lastTime: number; lastSpeed: string }
+    { lastSize: number; lastTime: number; lastSpeed: string; rate: number }
   >();
   const fetcherRegistry = new Map<
     string,
@@ -110,8 +104,41 @@ export const useDownloadStore = defineStore('download', () => {
 
   // --- Core Task Management ---
 
-  async function loadTasks() {
-    tasks.value = await invokePlugin<DownloadTask[]>('get_tasks');
+  function loadTasks() {
+    // 串行读取快照，保留等待原生响应期间到达的更新。
+    const read = reading.then(async () => {
+      const changed = new Set<string>();
+      changesDuringRead = changed;
+      try {
+        const snapshot = await invokePlugin<DownloadTask[]>('get_tasks');
+        const next = new Map<string, DownloadTask>();
+        for (const task of snapshot) {
+          if (removed.has(task.id))
+            continue;
+          const live = byId.value.get(task.id);
+          if (live && changed.has(task.id)) {
+            next.set(task.id, live);
+            continue;
+          }
+          if (live && task.status === 'downloading') {
+            task.speed = live.speed;
+            task.bytesPerSecond = live.bytesPerSecond;
+          }
+          next.set(task.id, task);
+        }
+        for (const id of changed) {
+          const live = byId.value.get(id);
+          if (live && !removed.has(id))
+            next.set(id, live);
+        }
+        tasks.value = [...next.values()];
+      }
+      finally {
+        changesDuringRead = undefined;
+      }
+    });
+    reading = read.catch(() => {});
+    return read;
   }
 
   async function addTask(
@@ -125,6 +152,9 @@ export const useDownloadStore = defineStore('download', () => {
     >,
     reset = false,
   ) {
+    if (!reset && removed.has(task.id))
+      throw new Error('TASK_STOPPED');
+    removed.delete(task.id);
     trafficMap.delete(task.id);
     const { headers = {}, extra = {}, totalChunks = 0, ...rest } = task;
     await invokePlugin('add_task', {
@@ -142,14 +172,33 @@ export const useDownloadStore = defineStore('download', () => {
     await invokePlugin('pause_task', { id });
   }
 
+  async function removeTasks(ids: string[], deleteFile = false) {
+    const targets = new Set(ids.filter(id => byId.value.has(id) && !removed.has(id)));
+    if (!targets.size)
+      return 0;
+    const previous = byId.value;
+    // 立即停止合集抓取，忽略已删除任务的迟到进度。失败的记录恢复到列表中。
+    for (const id of targets)
+      removed.add(id);
+    tasks.value = tasks.value.filter(t => !targets.has(t.id));
+    let count = 0;
+    for (const id of targets) {
+      try {
+        await invokePlugin('remove_task', { id, deleteFile });
+        trafficMap.delete(id);
+        count++;
+      }
+      catch {
+        removed.delete(id);
+        changesDuringRead?.add(id);
+        tasks.value.push(previous.get(id)!);
+      }
+    }
+    return count;
+  }
+
   async function removeTask(id: string, deleteFile = false) {
-    console.log(`[DownloadManager] Removing task: ${id}`);
-
-    // 立即从本地移除，使 isTaskRunning(id) 立即返回 false，从而终止 collection 抓取循环
-    tasks.value = tasks.value.filter(t => t.id !== id);
-
-    await invokePlugin('remove_task', { id, deleteFile });
-    await loadTasks();
+    return removeTasks([id], deleteFile);
   }
 
   async function markTaskError(id: string, error: string) {
@@ -193,16 +242,16 @@ export const useDownloadStore = defineStore('download', () => {
     console.log(`[DownloadManager] Resuming task: ${id}`);
     trafficMap.delete(id); // 重置网速统计，避免从旧值跳跃
 
-    if (runningFetchers.has(id))
-      return;
-
-    // 先通过后端切换状态为下载中，确保 fetcher 循环中的 isTaskRunning 检查能通过
-    await invokePlugin('resume_task', { id });
-    await loadTasks();
+    if (runningFetchers.has(id) || resuming.has(id))
+      return false;
 
     const task = tasks.value.find(t => t.id === id);
     if (!task)
-      return;
+      return false;
+    const state = downloadState(task.status);
+    if (state !== 'paused' && state !== 'failed' && state !== 'pending')
+      return false;
+    resuming.add(id);
 
     // 匹配注册的抓取器进行信息刷新或启动合集循环
     let bestMatch: { prefix: string; fetcher: (id: string, task: DownloadTask) => void | Promise<void> } | null = null;
@@ -214,103 +263,26 @@ export const useDownloadStore = defineStore('download', () => {
       }
     }
 
-    if (bestMatch) {
-      await bestMatch.fetcher(id, task);
-
-      // 如果是单任务（URL 可能已刷新），再次确保引擎启动
-      if (task.totalChunks === 0) {
-        await invokePlugin('resume_task', { id });
-      }
+    const single = bestMatch?.prefix === TASK_PREFIX.MUSIC || bestMatch?.prefix === TASK_PREFIX.VIDEO;
+    try {
+      // 单文件先刷新过期链接，合集则需先切换状态才能进入抓取循环。
+      if (bestMatch && single && state !== 'pending' && !task.extra?.cacheFile)
+        await bestMatch.fetcher(id, task);
+      await invokePlugin('resume_task', { id });
+      await loadTasks();
+      const active = tasks.value.find(t => t.id === id);
+      if (!single && active && bestMatch)
+        await bestMatch.fetcher(id, active);
+      return !!active;
     }
-  }
-
-  async function checkExistingTask(taskId: string, savePath?: string): Promise<boolean> {
-    const existingTask = tasks.value.find(t => t.id === taskId);
-
-    // 1. 如果任务已存在于列表中
-    if (existingTask) {
-      const statusObj = existingTask.status;
-      const statusStr
-        = typeof statusObj === 'string'
-          ? statusObj.toLowerCase()
-          : (statusObj && typeof statusObj === 'object' && Object.keys(statusObj)[0].toLowerCase()) || '';
-
-      if (statusStr === 'downloading' || statusStr === 'pending') {
-        const action = await showConfirmDialog({
-          title: '任务正在进行中',
-          message: '任务已经在下载队列中，是否前往查看？',
-          confirmButtonText: '去查看（打开下载管理页面）',
-          cancelButtonText: '取消',
-          closeOnClickOverlay: true,
-        }).catch(() => 'cancel');
-        if (action === 'confirm') {
-          router.push({ name: 'DownloadManager' });
-        }
-        return false;
-      }
-
-      if (statusStr === 'completed') {
-        const action = await showConfirmDialog({
-          title: '任务已完成',
-          message: '该资源已经下载过了，是否重新下载？',
-          confirmButtonText: '重新下载',
-          cancelButtonText: '去查看（打开下载管理页面）',
-          closeOnClickOverlay: true,
-        }).catch(err => err);
-        console.log('actions is ', action);
-
-        if (action === 'confirm') {
-          return true; // 触发 addTask(..., true)
-        }
-        if (action === 'cancel') {
-          router.push({ name: 'DownloadManager' });
-        }
-        return false; // 取消或关闭弹窗
-      }
-
-      // 如果是暂停或出错状态，询问是继续还是重来
-      if (statusStr === 'paused' || statusStr === 'error') {
-        const action = await showConfirmDialog({
-          confirmButtonText: '继续下载',
-          cancelButtonText: '重新开始',
-          message: '检测到任务已有下载进度，要继续下载还是重新开始？',
-          closeOnClickOverlay: true,
-        }).catch(err => err);
-
-        if (action === 'confirm') {
-          resumeTask(taskId);
-          return false;
-        }
-        if (action === 'cancel') {
-          return true; // 触发 addTask(..., true) 进行重置
-        }
-        return false; // 点击背景等，不进行后续操作
-      }
+    catch (error) {
+      if (!String(error).includes('TASK_STOPPED'))
+        await markTaskError(id, String(error)).catch(() => {});
+      return false;
     }
-
-    // 2. 如果任务不在列表中，但可能存在物理文件
-    if (savePath) {
-      const exists = await invokePlugin<boolean>('check_path_exists', { path: savePath });
-      if (exists) {
-        const action = await showConfirmDialog({
-          title: '文件已存在',
-          message: '磁盘上已存在同名文件或文件夹，极大概率已经下载过了，是否重新下载？',
-          confirmButtonText: '重新下载',
-          cancelButtonText: '去查看（打开下载管理页面）',
-          closeOnClickOverlay: true,
-        }).catch(err => err);
-
-        if (action === 'confirm') {
-          return true;
-        }
-        if (action === 'cancel') {
-          router.push({ name: 'DownloadManager' });
-        }
-        return false;
-      }
+    finally {
+      resuming.delete(id);
     }
-
-    return true;
   }
 
   async function checkPermission(): Promise<boolean> {
@@ -322,59 +294,66 @@ export const useDownloadStore = defineStore('download', () => {
     return true;
   }
 
-  async function prepareCollectionTask(params: {
+  const preparing = new Set<string>();
+
+  async function prepareTask(params: {
     id: string;
     sourceId: string;
     title: string;
     url: string;
     savePath: string;
     category: DownloadTask['category'];
-    totalChunks: number;
+    totalChunks?: number;
     headers?: Record<string, string>;
     extra?: Record<string, string>;
-  }) {
-    if (!(await checkPermission()))
-      return;
-    if (!(await checkExistingTask(params.id, params.savePath)))
-      return;
-
-    await addTask(
-      {
-        ...params,
-        headers: params.headers || {},
-        extra: params.extra || {},
-      },
-      true,
-    );
-
-    showToast('下载任务已添加');
-    resumeTask(params.id);
-  }
-
-  async function prepareSingleTask(params: {
-    id: string;
-    sourceId: string;
-    title: string;
-    url: string;
-    savePath: string;
-    category: DownloadTask['category'];
-    headers?: Record<string, string>;
-    extra?: Record<string, string>;
-  }) {
-    if (!(await checkPermission()))
-      return;
-    if (!(await checkExistingTask(params.id, params.savePath)))
-      return;
-    await addTask(
-      {
-        ...params,
-        headers: params.headers || {},
-        extra: params.extra || {},
-      },
-      true,
-    );
-    showToast('下载任务已添加');
-    resumeTask(params.id);
+  }, taskKind: 'collection' | 'single') {
+    const { id, title, savePath } = params;
+    if (preparing.has(id))
+      return false;
+    preparing.add(id);
+    try {
+      if (!(await checkPermission()))
+        return false;
+      await setupListener();
+      if (runningFetchers.has(id) && !byId.value.has(id))
+        throw new Error('上次下载正在结束，请稍后重试');
+      const existing = byId.value.get(id);
+      const state = existing && downloadState(existing.status);
+      if (existing && existing.sourceId !== params.sourceId)
+        throw new Error('已有来自其他来源的同名任务，请在下载管理中查看');
+      const conflict = state || (await invokePlugin<boolean>('check_path_exists', { path: savePath }) && 'occupied');
+      if (conflict) {
+        const choice = await askDownloadChoice(conflict, title);
+        if (choice === 'cancel')
+          return false;
+        if (choice === 'view') {
+          await router.push({ name: 'DownloadManager' });
+          return false;
+        }
+        const current = byId.value.get(id);
+        if (current?.createdAt !== existing?.createdAt || (current && downloadState(current.status) !== state)
+          || runningFetchers.has(id) || resuming.has(id)) {
+          throw new Error('任务状态已变化，请在下载管理中查看');
+        }
+        if (choice === 'resume') {
+          if (!(await resumeTask(id)))
+            throw new Error('恢复下载失败，请在下载管理中查看');
+          showToast('已恢复下载');
+          return true;
+        }
+      }
+      await addTask({ ...params, extra: { ...params.extra, taskKind } }, true);
+      showToast('下载任务已添加');
+      void resumeTask(id);
+      return true;
+    }
+    catch (error) {
+      showFailToast(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+    finally {
+      preparing.delete(id);
+    }
   }
 
   // --- Category Fetchers Registration ---
@@ -384,11 +363,11 @@ export const useDownloadStore = defineStore('download', () => {
     const source = store.getBookSource(task.sourceId);
     const bookId = task.extra?.bookId;
     if (!source || !bookId)
-      return;
+      throw new Error('无法恢复下载，请检查书籍源和任务信息');
 
     const book: BookItem = store.getBookItem(source, bookId) || {
       id: bookId,
-      title: task.title,
+      title: task.extra?.itemTitle || task.title,
       url: task.url,
       sourceId: task.sourceId,
       chapters: [],
@@ -406,11 +385,11 @@ export const useDownloadStore = defineStore('download', () => {
     const source = store.getComicSource(task.sourceId);
     const comicId = task.extra?.comicId;
     if (!source || !comicId)
-      return;
+      throw new Error('无法恢复下载，请检查漫画源和任务信息');
 
     const comic: ComicItem = store.getComicItem(source, comicId) || {
       id: comicId,
-      title: task.title,
+      title: task.extra?.itemTitle || task.title,
       url: task.url,
       sourceId: task.sourceId,
       chapters: [],
@@ -419,7 +398,6 @@ export const useDownloadStore = defineStore('download', () => {
       getTasks: () => tasks.value,
       addTask,
       runBackgroundTask,
-      markTaskError,
       loadTasks,
     });
   });
@@ -427,43 +405,35 @@ export const useDownloadStore = defineStore('download', () => {
   registerFetcher(TASK_PREFIX.MUSIC_PLAYLIST, async (id, task) => {
     const store = useStore();
     const shelfStore = useSongShelfStore();
-    const source = store.getSongSource(task.sourceId);
     const playlistId = task.extra?.playlistId;
     if (!playlistId)
-      return;
+      throw new Error('缺少歌单信息，无法恢复下载');
 
-    let playlist: PlaylistInfo | undefined;
-    if (playlistId === shelfStore.songLikeShelf.playlist.id) {
-      playlist = shelfStore.songLikeShelf.playlist;
-    }
-    else {
-      // 检查创建的歌单和收藏的歌单
-      playlist = (shelfStore.songCreateShelf.find(s => s.playlist.id === playlistId)
-        || shelfStore.songPlaylistShelf.find(s => s.playlist.id === playlistId))?.playlist;
-    }
-
-    if (!playlist) {
-      playlist = {
-        id: playlistId,
-        name: task.title.replace('歌单: ', ''),
-        url: task.url,
-        sourceId: task.sourceId,
-        picUrl: '',
-        list: { list: [], page: 1, totalPage: 1 },
-      };
-    }
-
-    // 最后的安全检查：如果没有源且歌单列表为空，则无法继续
-    if (!source && (!playlist.list?.list || playlist.list.list.length === 0)) {
-      console.warn(`[DownloadManager] Skip playlist ${playlistId}: no source and empty list`);
-      return;
-    }
+    const { local, playlist: saved } = resolveDownloadPlaylist(
+      [shelfStore.songLikeShelf, ...shelfStore.songCreateShelf],
+      shelfStore.songPlaylistShelf,
+      playlistId,
+      task.sourceId,
+      task.extra?.playlistKind,
+    );
+    const source = local ? undefined : store.getSongSource(task.sourceId);
+    if (local && !saved?.list?.list?.length)
+      throw new Error('原本地歌单已删除或为空');
+    if (!local && !source)
+      throw new Error('原歌单来源不可用，请检查后重试');
+    const playlist: PlaylistInfo = saved || {
+      id: playlistId,
+      name: task.title.replace('歌单: ', ''),
+      url: task.url,
+      sourceId: task.sourceId,
+      picUrl: '',
+      list: { list: [], page: 1, totalPage: 1 },
+    };
 
     await runMusicPlaylistFetcher(playlist, source, id, {
       getTasks: () => tasks.value,
       addTask,
       runBackgroundTask,
-      markTaskError,
       loadTasks,
     });
   });
@@ -473,7 +443,7 @@ export const useDownloadStore = defineStore('download', () => {
     const source = store.getPhotoSource(task.sourceId);
     const photoId = task.extra?.photoId;
     if (!source || !photoId)
-      return;
+      throw new Error('无法恢复下载，请检查相册源和任务信息');
 
     const photoItem: PhotoItem = store.getPhotoItem(source, photoId) || {
       id: photoId,
@@ -486,24 +456,20 @@ export const useDownloadStore = defineStore('download', () => {
       getTasks: () => tasks.value,
       addTask,
       runBackgroundTask,
-      markTaskError,
       loadTasks,
     });
   });
 
-  registerFetcher(TASK_PREFIX.VIDEO, async (id, task) => {
+  registerFetcher(TASK_PREFIX.VIDEO, async (_id, task) => {
     const store = useStore();
     const source = store.getVideoSource(task.sourceId);
-    if (!source)
+    const videoId = task.extra?.videoId;
+    const episodeId = task.extra?.episodeId;
+    // 无选集信息的直链任务只使用原地址，不能推断为第一集。
+    if (!episodeId)
       return;
-
-    const videoId = task.extra?.videoId || '';
-    const episodeId = task.extra?.episodeId || '';
-
-    if (!videoId) {
-      console.warn(`[VideoFetcher] Missing videoId in extra for task ${id}`);
-      return;
-    }
+    if (!source || !videoId)
+      throw new Error('无法恢复下载，请检查视频源和任务信息');
 
     const video: VideoItem = {
       id: videoId,
@@ -512,35 +478,26 @@ export const useDownloadStore = defineStore('download', () => {
       sourceId: task.sourceId,
     };
 
-    return runBackgroundTask(id, async () => {
-      console.log(`[VideoFetcher] Refreshing URL for single video: ${task.title}`);
-      const detail = await store.videoDetail(source, video);
-      if (detail?.resources?.length) {
-        const resourceId = task.extra?.resourceId;
-        const resource = detail.resources.find(r => r.id === resourceId) || detail.resources[0];
-        const episode = resource.episodes?.find(e => e.id === episodeId) || resource.episodes?.[0];
-
-        if (episode) {
-          const { raw, resolved: urlMap, webviewUsed } = await resolveVideoEpisodeUrl({
-            source,
-            video,
-            resource,
-            episode,
-            videoPlay: (s, v, r, e) => store.videoPlay(s, v, r, e),
-            allowWebviewFallback: true,
-          });
-          const downloadTarget = await alignVideoUrlForDownload(urlMap, {
-            pageUrl: raw.url,
-            webviewUsed,
-          });
-          console.log(`[VideoFetcher] URL refreshed for ${task.title}`);
-          await addTask({
-            ...task,
-            url: downloadTarget.url,
-            headers: { ...(task.headers || {}), ...(downloadTarget.headers || {}) },
-          });
-        }
-      }
+    console.log(`[VideoFetcher] Refreshing URL for single video: ${task.title}`);
+    const detail = await store.videoDetail(source, video);
+    const { resource, episode } = resolveSingleEpisode(detail?.resources || [], task.extra?.resourceId, episodeId);
+    const { raw, resolved: urlMap, webviewUsed } = await resolveVideoEpisodeUrl({
+      source,
+      video,
+      resource,
+      episode,
+      videoPlay: (s, v, r, e) => store.videoPlay(s, v, r, e),
+      allowWebviewFallback: true,
+    });
+    const downloadTarget = await alignVideoUrlForDownload(urlMap, {
+      pageUrl: raw.url,
+      webviewUsed,
+    });
+    console.log(`[VideoFetcher] URL refreshed for ${task.title}`);
+    await addTask({
+      ...task,
+      url: downloadTarget.url,
+      headers: { ...(task.headers || {}), ...(downloadTarget.headers || {}) },
     });
   });
 
@@ -549,50 +506,35 @@ export const useDownloadStore = defineStore('download', () => {
       return;
     const store = useStore();
     const source = store.getVideoSource(task.sourceId);
-    if (!source)
-      return;
-
     const videoId = task.extra?.videoId;
     if (!source || !videoId)
-      return;
+      throw new Error('无法恢复下载，请检查视频源和任务信息');
 
     const video: VideoItem = {
       id: videoId,
-      title: task.title,
-      url: videoId,
+      title: task.extra?.videoTitle || task.title,
+      url: task.extra?.videoUrl || videoId,
       sourceId: task.sourceId,
     };
 
     return runBackgroundTask(id, async () => {
-      try {
-        console.log(`[VideoFetcher] Refetching detail for resume: ${video.title} (ID: ${video.id})`);
-        const detail = await store.videoDetail(source, video);
-        if (detail?.resources?.length) {
-          console.log(`[VideoFetcher] Detail refreshed successfully.`);
-          const resourceId = task.extra?.resourceId;
-          const resource = detail.resources.find(r => r.id === resourceId) || detail.resources[0];
-
-          await doRunVideoCollectionFetcher(
-            detail,
-            source,
-            resource,
-            id,
-            { getTasks: () => tasks.value, addTask, markTaskError, loadTasks },
-          );
-        }
-        else {
-          console.warn(`[VideoFetcher] No resources found during resume for ${video.title}`);
-          throw new Error('未发现内容资源');
-        }
-      }
-      catch (e: any) {
-        console.error(`[VideoFetcher] Error during task resume for ${id}:`, e);
-        await markTaskError(id, `恢复下载失败: 解析详情出错 (${e.message || String(e)})`);
-      }
+      const detail = await store.videoDetail(source, video);
+      if (!detail?.resources?.length)
+        throw new Error('未发现内容资源');
+      const resourceId = task.extra?.resourceId;
+      const resources = detail.resources.filter(r => !resourceId || r.id === resourceId);
+      const resource = resources.length === 1 ? resources[0] : undefined;
+      if (!resource)
+        throw new Error('原下载线路已不可用，请重新选择线路');
+      await doRunVideoCollectionFetcher(detail, source, resource, id, {
+        getTasks: () => tasks.value,
+        addTask,
+        loadTasks,
+      });
     });
   });
 
-  registerFetcher(TASK_PREFIX.MUSIC, async (id, task) => {
+  registerFetcher(TASK_PREFIX.MUSIC, async (_id, task) => {
     const store = useStore();
     const songStore = useSongStore();
     const source = store.getSongSource(task.sourceId);
@@ -609,18 +551,16 @@ export const useDownloadStore = defineStore('download', () => {
       sourceId: task.sourceId,
     };
 
-    return runBackgroundTask(id, async () => {
-      console.log(`[MusicFetcher] Refreshing URL for music: ${task.title}`);
-      const url = await songStore.getSongPlayUrl(song, { silent: true });
-      if (url) {
-        await addTask({
-          ...task,
-          url,
-          headers: { ...(task.headers || {}), ...(song.playHeaders || {}) },
-        });
-        console.log(`[MusicFetcher] URL refreshed for ${task.title}`);
-      }
-    });
+    console.log(`[MusicFetcher] Refreshing URL for music: ${task.title}`);
+    const url = await songStore.getSongPlayUrl(song, { silent: true, switchSource: false });
+    if (url) {
+      await addTask({
+        ...task,
+        url,
+        headers: { ...(task.headers || {}), ...(song.playHeaders || {}) },
+      });
+      console.log(`[MusicFetcher] URL refreshed for ${task.title}`);
+    }
   });
 
   registerFetcher(TASK_PREFIX.PHOTO, (_id, _task) => {
@@ -629,41 +569,45 @@ export const useDownloadStore = defineStore('download', () => {
 
   // --- External API ---
 
-  async function showInFolder(id: string) {
+  async function showInFolder(id: string, openFile = false) {
     try {
-      await invokePlugin('show_in_folder', { id });
+      await invokePlugin('show_in_folder', { id, openFile });
     }
     catch (e) {
-      console.error('打开文件夹失败:', e);
+      const task = tasks.value.find(t => t.id === id);
+      showFailToast({ message: `${String(e)}\n${task?.savePath || ''}`, duration: 4000 });
     }
   }
 
-  async function startBookDownload(book: BookItem, source: BookSource) {
-    const taskId = getBookTaskId(book);
-    await prepareCollectionTask({
-      id: taskId,
-      sourceId: source.item.id,
-      title: book.title || '未命名书籍',
-      url: book.url || '',
-      savePath: getBookSavePath(book),
-      category: 'Book',
-      totalChunks: book.chapters?.length || 0,
-      extra: { bookId: book.id },
-    });
-  }
-
-  async function startComicDownload(comic: ComicItem, source: ComicSource) {
-    const taskId = getComicTaskId(comic);
-    await prepareCollectionTask({
-      id: taskId,
-      sourceId: source.item.id,
-      title: comic.title || '未命名漫画',
-      url: comic.url || '',
-      savePath: getComicSavePath(comic),
-      category: 'Comic',
-      totalChunks: comic.chapters?.length || 0,
-      extra: { comicId: comic.id },
-    });
+  async function startChapterDownload(
+    category: 'Book' | 'Comic',
+    item: BookItem | ComicItem,
+    sourceId: string,
+    start: number,
+    count: number,
+  ) {
+    const ids = snapshotChapters(item.chapters || [], start, count);
+    const key = await selectionKey(sourceId, item.id, category, ids);
+    const book = category === 'Book';
+    const unit = book ? '章' : '话';
+    const range = count === 1 ? `第 ${start} ${unit}` : `第 ${start}–${start + count - 1} ${unit}`;
+    const title = item.title || (book ? '未命名书籍' : '未命名漫画');
+    const name = sanitizePathName(title, { removeSpaces: false, maxLength: 55 }) || category;
+    const folder = `${name} [${key}]`;
+    return prepareTask({
+      id: `${book ? TASK_PREFIX.BOOK : TASK_PREFIX.COMIC}${key}`,
+      sourceId,
+      title: `${title} · ${range}`,
+      url: item.url || '',
+      savePath: book ? `${folder}/${name} ${range}.txt` : folder,
+      category,
+      totalChunks: ids.length,
+      extra: {
+        [book ? 'bookId' : 'comicId']: item.id,
+        itemTitle: title,
+        chapters: JSON.stringify(ids),
+      },
+    }, 'collection');
   }
 
   async function startMusicDownload(
@@ -675,33 +619,21 @@ export const useDownloadStore = defineStore('download', () => {
     const taskId = getMusicTaskId(song);
     const savePath = getMusicSavePath(song, playUrl);
 
-    // 优先尝试缓存
-    const songCacheStore = useSongCacheStore();
-    const cachedData = await songCacheStore.getSongBuffer(song);
-    if (cachedData) {
-      await prepareCollectionTask({
-        id: taskId,
-        sourceId: source.item.id,
-        title: song.name || '未知歌曲',
-        url: playUrl.startsWith('blob:') ? '' : playUrl,
-        savePath,
-        category: 'Music',
-        totalChunks: 1,
-        extra: { songId: song.id },
-      });
+    const cacheFile = await useSongCacheStore().getCachedSongFile(song);
+    if (!cacheFile && (!playUrl || playUrl.startsWith('blob:'))) {
+      showFailToast('歌曲缓存不可用，请重新获取播放地址');
       return;
     }
-
-    await prepareSingleTask({
+    await prepareTask({
       id: taskId,
       sourceId: source.item.id,
       title: song.name || '未知歌曲',
-      url: playUrl,
+      url: cacheFile ? '' : playUrl,
       savePath,
       category: 'Music',
       headers,
-      extra: { songId: song.id },
-    });
+      extra: cacheFile ? { songId: song.id, cacheFile } : { songId: song.id },
+    }, 'single');
   }
 
   async function startMusicPlaylistDownload(
@@ -711,7 +643,7 @@ export const useDownloadStore = defineStore('download', () => {
     const taskId = getMusicPlaylistTaskId(playlist);
     const totalCount = playlist.songCount ? Number(playlist.songCount) : (playlist.list?.list.length || 1);
 
-    await prepareCollectionTask({
+    await prepareTask({
       id: taskId,
       sourceId: source?.item.id || playlist.sourceId || 'local',
       title: `歌单: ${playlist.name}`,
@@ -719,20 +651,16 @@ export const useDownloadStore = defineStore('download', () => {
       savePath: sanitizePathName(playlist.name || taskId, { removeSpaces: false }),
       category: 'Music',
       totalChunks: totalCount,
-      extra: { playlistId: playlist.id },
-    });
+      extra: { playlistId: playlist.id, playlistKind: source ? 'remote' : 'local' },
+    }, 'collection');
   }
 
-  async function directDownloadMusic(
-    song: SongInfo,
-    _source: SongSource,
-    playUrl: string,
-    headers: Record<string, string> = {},
-  ) {
+  async function directDownloadMusic(song: SongInfo, audio: Blob) {
     if (!(await checkPermission()))
       return;
     try {
-      const defaultName = getMusicSavePath(song, playUrl);
+      const ext = audio.type.includes('flac') ? 'flac' : audio.type.includes('wav') ? 'wav' : 'mp3';
+      const defaultName = getMusicSavePath(song, `track.${ext}`);
       const filePath = await save({
         filters: [{ name: 'Music', extensions: ['mp3', 'flac', 'wav'] }],
         defaultPath: defaultName,
@@ -746,15 +674,14 @@ export const useDownloadStore = defineStore('download', () => {
         duration: 0,
         forbidClick: true,
       });
-      const response = await cachedFetch(playUrl, { headers });
-      if (!response.ok)
-        throw new Error(`HTTP error! status: ${response.status}`);
-
-      toast.message = '正在写入文件...';
-      const arrayBuffer = await response.arrayBuffer();
-      await writeFile(filePath, new Uint8Array(arrayBuffer));
-
-      toast.close();
+      try {
+        toast.message = '正在写入文件...';
+        const arrayBuffer = await audio.arrayBuffer();
+        await writeFile(filePath, new Uint8Array(arrayBuffer));
+      }
+      finally {
+        toast.close();
+      }
       showToast('下载完成');
     }
     catch (e) {
@@ -770,7 +697,7 @@ export const useDownloadStore = defineStore('download', () => {
     headers: Record<string, string> = {},
   ) {
     const taskId = getPhotoTaskId(photo);
-    await prepareSingleTask({
+    await prepareTask({
       id: taskId,
       sourceId: source.item.id,
       title: photo.title || '图片素材',
@@ -779,7 +706,7 @@ export const useDownloadStore = defineStore('download', () => {
       category: 'Image',
       headers,
       extra: { photoId: photo.id },
-    });
+    }, 'single');
   }
 
   async function startPhotoAlbumDownload(
@@ -787,7 +714,7 @@ export const useDownloadStore = defineStore('download', () => {
     source: PhotoSource,
   ) {
     const taskId = getPhotoAlbumTaskId(photo);
-    await prepareCollectionTask({
+    return prepareTask({
       id: taskId,
       sourceId: source.item.id,
       title: photo.title || '未命名相册',
@@ -796,7 +723,7 @@ export const useDownloadStore = defineStore('download', () => {
       category: 'Image',
       totalChunks: 1,
       extra: { photoId: photo.id },
-    });
+    }, 'collection');
   }
 
   async function startVideoDownload(
@@ -805,10 +732,12 @@ export const useDownloadStore = defineStore('download', () => {
     playUrl: string,
     headers: Record<string, string> = {},
     episode?: { id: string; title: string },
+    resourceId = '',
   ) {
-    const taskId = getVideoTaskId(video, episode);
+    const key = await selectionKey(source.item.id, video.id, resourceId, episode ? [episode.id] : []);
+    const taskId = `${TASK_PREFIX.VIDEO}${key}`;
 
-    await prepareSingleTask({
+    await prepareTask({
       id: taskId,
       sourceId: source.item.id,
       title: episode ? `${video.title} - ${episode.title}` : video.title,
@@ -819,45 +748,54 @@ export const useDownloadStore = defineStore('download', () => {
       extra: {
         videoId: video.id,
         episodeId: episode?.id || '',
+        resourceId,
       },
-    });
+    }, 'single');
   }
 
   async function startVideoCollectionDownload(
     video: VideoItem,
     source: VideoSource,
     resource: VideoResource,
+    selected: string[],
   ) {
-    const episodes = resource.episodes || [];
-    if (episodes.length === 0) {
-      showToast('该资源下没有可下载的剧集');
-      return;
-    }
-
-    const taskId = getVideoCollectionTaskId(video);
-
-    await prepareCollectionTask({
-      id: taskId,
+    const picks = snapshotEpisodes(resource.episodes || [], selected);
+    const key = await selectionKey(source.item.id, video.id, resource.id, selected);
+    const label = picks.length === 1 ? picks[0].title : `已选 ${picks.length} 集`;
+    const title = video.title || '未命名视频合集';
+    return prepareTask({
+      id: `${TASK_PREFIX.VIDEO_COLL}${key}`,
       sourceId: source.item.id,
-      title: video.title || '未命名视频合集',
+      title: `${title} · ${label}`,
       url: video.id,
-      savePath: getVideoCollectionSavePath(video),
+      savePath: `${getVideoCollectionSavePath(video)} [${key}]`,
       category: 'Video',
-      totalChunks: episodes.length,
+      totalChunks: picks.length,
       extra: {
         videoId: video.id,
+        videoTitle: title,
+        videoUrl: video.url || video.id,
         resourceId: resource.id,
+        episodes: JSON.stringify(picks),
       },
-    });
+    }, 'collection');
   }
 
   function setupListener() {
-    if (initialized.value)
-      return;
-    initialized.value = true;
+    initialization ??= initializeDownloads().catch((error) => {
+      initialization = undefined;
+      throw error;
+    });
+    return initialization;
+  }
 
-    listen<DownloadTask>('download-progress', (event) => {
+  async function initializeDownloads() {
+    await Promise.all([loadTasks(), loadDownloadPath()]);
+    await listen<DownloadTask>('download-progress', (event) => {
       const updatedTask = event.payload;
+      if (removed.has(updatedTask.id))
+        return;
+      changesDuringRead?.add(updatedTask.id);
 
       // 实时网速计算
       const now = Date.now();
@@ -870,6 +808,7 @@ export const useDownloadStore = defineStore('download', () => {
 
       if (statusStr === 'downloading') {
         if (prev) {
+          updatedTask.bytesPerSecond = prev.rate;
           const timeDiff = now - prev.lastTime;
           if (timeDiff >= 1000) {
             const sizeDiff = Math.max(
@@ -883,7 +822,9 @@ export const useDownloadStore = defineStore('download', () => {
                 = bytesPerSecond > 0
                   ? `${bytesToSize(bytesPerSecond)}/s`
                   : '0 B/s';
+              updatedTask.bytesPerSecond = bytesPerSecond;
               trafficMap.set(updatedTask.id, {
+                rate: bytesPerSecond,
                 lastSize: updatedTask.downloadedSize,
                 lastTime: now,
                 lastSpeed: updatedTask.speed,
@@ -902,6 +843,7 @@ export const useDownloadStore = defineStore('download', () => {
             lastSize: updatedTask.downloadedSize,
             lastTime: now,
             lastSpeed: '0 B/s',
+            rate: 0,
           });
           updatedTask.speed = '0 B/s';
         }
@@ -914,41 +856,22 @@ export const useDownloadStore = defineStore('download', () => {
         trafficMap.delete(updatedTask.id);
       }
 
-      const index = tasks.value.findIndex(t => t.id === updatedTask.id);
-      if (index !== -1) {
-        const currentTask = tasks.value[index];
-
-        // 状态转换逻辑辅助
-        const getStatusStr = (s: any) =>
-          typeof s === 'string'
-            ? s.toLowerCase()
-            : (s && typeof s === 'object' && Object.keys(s)[0].toLowerCase()) || '';
-
-        const currentStatus = getStatusStr(currentTask.status);
-        const newStatus = getStatusStr(updatedTask.status);
-
-        // 如果是正在下载中，且新上报的进度比当前记录的还要小，且状态没有变，则可能是乱序事件，忽略它
-        if (
-          currentStatus === 'downloading'
-          && newStatus === 'downloading'
-          && updatedTask.downloadedSize < currentTask.downloadedSize
-        ) {
-          return;
-        }
-
-        tasks.value[index] = { ...updatedTask };
+      const current = byId.value.get(updatedTask.id);
+      if (current) {
+        // 保持列表和任务引用稳定，让仅依赖标题、分类或日期的筛选与排序复用结果。
+        Object.assign(current, updatedTask, {
+          bytesPerSecond: updatedTask.bytesPerSecond,
+          chunkProgress: updatedTask.chunkProgress,
+        });
       }
       else {
         tasks.value.push(updatedTask);
       }
     });
 
-    listen<string>('showSuccessToast', (event) => {
+    await listen<string>('showSuccessToast', (event) => {
       showSuccessToast(event.payload);
-    });
-
-    loadTasks();
-    loadDownloadPath();
+    }).catch(error => console.warn('无法监听下载提示', error));
   }
 
   async function checkFileExist(id: string) {
@@ -965,18 +888,19 @@ export const useDownloadStore = defineStore('download', () => {
     pauseTask,
     resumeTask,
     removeTask,
+    removeTasks,
     showInFolder,
     markTaskError,
     setupListener,
-    startBookDownload,
+    startChapterDownload,
     startVideoDownload,
     startVideoCollectionDownload,
-    startComicDownload,
     startMusicDownload,
     startMusicPlaylistDownload,
     directDownloadMusic,
     startPhotoDownload,
     startPhotoAlbumDownload,
     checkFileExist,
+    checkPermission,
   };
 });

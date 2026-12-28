@@ -1,24 +1,28 @@
-import type { SyncTypeChanges } from '@wuji-tauri/sync';
+import type { SyncPatchConflict, SyncTypeChanges } from '@wuji-tauri/sync';
 import {
   applyEntityChangesToData,
   applyPatchConflictsToData,
   applyPendingOpsToData,
+  hasNewLikes,
   historyEntityId,
   isHistorySyncType,
   SyncTypes,
 } from '@wuji-tauri/sync';
+import { flushAccountData } from '@/store/accountData';
 import { useBookShelfStore } from '@/store/bookShelfStore';
-import { peekPendingOps } from '@/store/cloudSyncOps';
+import { enqueueOp, peekPendingOps } from '@/store/cloudSyncOps';
 import { useComicShelfStore } from '@/store/comicShelfStore';
 import { usePhotoShelfStore } from '@/store/photoShelfStore';
 import { useSongShelfStore } from '@/store/songShelfStore';
 import { useSubscribeSourceStore } from '@/store/subscribeSourceStore';
 import { useVideoShelfStore } from '@/store/videoShelfStore';
 import { enqueueRemovedHistoryIds } from '@/utils/historySync';
+import { restoreShelfDetails } from './shelf';
+import { mapShelfData } from './shelfIdentity';
 
 export { filterOpsByEnabledTypes } from '@wuji-tauri/sync';
 
-async function persistType(type: SyncTypes, data: any) {
+export async function persistType(type: SyncTypes, data: any, applyAccessPolicy = false) {
   switch (type) {
     case SyncTypes.BookShelf:
       await useBookShelfStore().loadSyncData(data);
@@ -37,7 +41,7 @@ async function persistType(type: SyncTypes, data: any) {
       break;
     case SyncTypes.SubscribeSource:
       await useSubscribeSourceStore().loadSyncData(data, {
-        applyAccessPolicy: false,
+        applyAccessPolicy,
       });
       break;
     case SyncTypes.BookHistory:
@@ -52,18 +56,24 @@ async function persistType(type: SyncTypes, data: any) {
     default:
       break;
   }
+  await flushAccountData([type]);
 }
 
-function getTypeData(type: SyncTypes): any {
+export function getTypeData(type: SyncTypes, full = false): any {
+  const data = readTypeData(type, full);
+  return full ? data : mapShelfData(type, data, true);
+}
+
+function readTypeData(type: SyncTypes, full: boolean): any {
   switch (type) {
     case SyncTypes.BookShelf:
-      return useBookShelfStore().syncData();
+      return full ? useBookShelfStore().bookShelf : useBookShelfStore().syncData();
     case SyncTypes.ComicShelf:
-      return useComicShelfStore().syncData();
+      return full ? useComicShelfStore().comicShelf : useComicShelfStore().syncData();
     case SyncTypes.VideoShelf:
-      return useVideoShelfStore().syncData();
+      return full ? useVideoShelfStore().videoShelf : useVideoShelfStore().syncData();
     case SyncTypes.PhotoShelf:
-      return usePhotoShelfStore().syncData();
+      return full ? usePhotoShelfStore().photoShelf : usePhotoShelfStore().syncData();
     case SyncTypes.SongShelf:
       return useSongShelfStore().syncData();
     case SyncTypes.SubscribeSource:
@@ -98,11 +108,13 @@ async function persistWithPending(
   data: any,
   tombs: any[] = [],
   removedIds: string[] = [],
+  settled?: ReadonlySet<string>,
+  remoteLike?: Record<string, unknown>,
 ) {
   const replayed = applyPendingOpsToData(
     type,
     data,
-    peekPendingOps(),
+    peekPendingOps().filter(op => !settled?.has(op.clientMutationId || '')),
     tombs,
   );
   if (type === SyncTypes.SubscribeSource)
@@ -113,18 +125,38 @@ async function persistWithPending(
       .filter(id => id && !live.has(id));
     enqueueRemovedHistoryIds(type, dropped);
   }
-  await persistType(type, replayed.data);
+  if (type === SyncTypes.SongShelf && remoteLike) {
+    const merged = replayed.data.songLikeShelf;
+    const outgoing = peekPendingOps().find(op => op.op === 'upsertSongLike'
+      && op.entityId === 'like' && !settled?.has(op.clientMutationId || ''));
+    // 服务端只接受整张喜欢歌单，将最新合并结果写入新的操作，旧确认不能清掉它。
+    if (hasNewLikes(merged, outgoing?.payload || remoteLike)) {
+      enqueueOp({
+        type,
+        op: 'upsertSongLike',
+        entityId: 'like',
+        payload: merged,
+        clientUpdatedAt: Math.max(Date.now(), Number(merged._likeAt || 0) + 1),
+      });
+    }
+  }
+  const local = mapShelfData(type, replayed.data, false);
+  if (type === SyncTypes.BookShelf || type === SyncTypes.ComicShelf || type === SyncTypes.VideoShelf)
+    restoreShelfDetails(local, getTypeData(type, true));
+  await persistType(type, local);
 }
 
 /** 应用服务端条目级增量变更 */
-export async function applyEntityChanges(results: SyncTypeChanges[]) {
+export async function applyEntityChanges(results: SyncTypeChanges[], current = () => true) {
   if (!results?.length)
     return;
   for (const group of results) {
+    if (!current())
+      return;
     const type = group.type as SyncTypes;
     if (!Object.values(SyncTypes).includes(type))
       continue;
-    if (!group.changes?.length)
+    if (!group.changes?.length && !peekPendingOps().some(op => op.type === type))
       continue;
 
     let data = getTypeData(type);
@@ -136,25 +168,22 @@ export async function applyEntityChanges(results: SyncTypeChanges[]) {
       ? useSubscribeSourceStore().getSubscribeTombs()
       : [];
     const applied = applyEntityChangesToData(type, data, group.changes, tombs);
-    await persistWithPending(type, applied.data, applied.tombs, applied.removedIds);
+    const remoteLike = group.changes.find(c => c.kind === 'songLike' && c.entityId === 'like' && !c.deleted);
+    await persistWithPending(type, applied.data, applied.tombs, applied.removedIds, undefined, remoteLike?.payload);
   }
 }
 
 /** 冲突表示服务端拒绝了本地 op，应写回服务器版本 */
 export async function applyPatchConflicts(
-  conflicts: Array<{
-    type: SyncTypes | string;
-    op: string;
-    entityId: string;
-    parentId?: string;
-    serverUpdatedAt?: number;
-    payload?: Record<string, any>;
-    mutationId?: string;
-  }> | undefined,
+  conflicts: SyncPatchConflict[],
+  settled: ReadonlySet<string>,
+  current = () => true,
 ) {
   if (!conflicts?.length)
     return;
   for (const c of conflicts) {
+    if (!current())
+      return;
     const type = c.type as SyncTypes;
     if (!Object.values(SyncTypes).includes(type))
       continue;
@@ -163,6 +192,6 @@ export async function applyPatchConflicts(
       ? useSubscribeSourceStore().getSubscribeTombs()
       : [];
     const applied = applyPatchConflictsToData(type, data, c, tombs);
-    await persistWithPending(type, applied.data, applied.tombs, applied.removedIds);
+    await persistWithPending(type, applied.data, applied.tombs, applied.removedIds, settled, c.op === 'upsertSongLike' ? c.payload : undefined);
   }
 }

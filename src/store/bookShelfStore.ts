@@ -4,23 +4,24 @@ import type {
   BookShelf,
 } from '@wuji-tauri/source-extension';
 import type { BookHistory } from '@/types/book';
-import { debounceFilter, useStorage, useStorageAsync } from '@vueuse/core';
+
+import { defaultShelfMeta } from '@wuji-tauri/sync';
 import _ from 'lodash';
 import { nanoid } from 'nanoid';
-
 import { defineStore } from 'pinia';
+
 import { showToast } from 'vant';
 import { SyncTypes } from '@/types/sync';
 import { syncHistoryDiff } from '@/utils/historySync';
+import { mediaKey, sameMedia, syncKey } from '@/utils/shelfIdentity';
+import { useAccountData } from './accountData';
 import { useBookChapterStore } from './bookChaptersStore';
 import { enqueueOp } from './cloudSyncOps';
-import { useStore } from './store';
+import { useSettingStore } from './settingStore';
 import { createKVStore } from './utils';
 
 function stripBookForSync(book: BookItem) {
-  const clone = _.cloneDeep(book);
-  clone.chapters = undefined;
-  return clone;
+  return _.cloneDeep({ ...book, chapters: undefined });
 }
 
 export const useBookShelfStore = defineStore('bookShelfStore', () => {
@@ -31,32 +32,21 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
   const historyStorage = historyKVStorage.storage;
 
   // 书籍书架⬇️
-  const bookShelf = useStorageAsync<BookShelf[]>(
+  const bookShelf = useAccountData<BookShelf[]>(
+    SyncTypes.BookShelf,
     'bookShelf',
-    [
-      {
-        id: nanoid(),
-        name: '默认书架',
-        books: [],
-        createTime: Date.now(),
-      },
-    ],
+    [{ ...defaultShelfMeta('books'), books: [] }],
     storage,
-    {
-      eventFilter: debounceFilter(1000),
-    },
+    1000,
   );
 
-  const tabIndex = useStorage<number>('bookShelfTabIndex', 0);
-
   // 阅读历史
-  const bookHistory = useStorageAsync<Array<BookHistory>>(
+  const bookHistory = useAccountData<Array<BookHistory>>(
+    SyncTypes.BookHistory,
     'bookHistory',
     [],
     historyStorage,
-    {
-      eventFilter: debounceFilter(1000),
-    },
+    1000,
   );
 
   const createBookShelf = (name: string) => {
@@ -82,38 +72,14 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
     }
   };
 
-  const isBookInHistory = (book: BookItem | string): boolean => {
-    const id = typeof book === 'string' ? book : book.id;
-    return !!bookHistory.value.find(b => b.book.id === id);
-  };
+  const isBookInHistory = (book: BookItem | string): boolean =>
+    bookHistory.value.some(item => typeof book === 'string'
+      ? item.book.id === book
+      : sameMedia(item.book, book));
 
-  const isBookInShelf = (
-    book: BookItem | string,
-    shelfId?: string,
-  ): boolean => {
-    let id: string;
-    if (typeof book === 'string') {
-      id = book;
-    }
-    else {
-      id = book.id;
-    }
-    if (shelfId) {
-      return !!bookShelf.value
-        .find(shelf => shelf.id === shelfId)
-        ?.books
-        .find(b => b.book.id === id);
-    }
-    else {
-      for (const shelf of bookShelf.value) {
-        const find = shelf.books.find(b => b.book.id === id);
-        if (find) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
+  const isBookInShelf = (book: BookItem, shelfId?: string) =>
+    bookShelf.value.some(shelf => (!shelfId || shelf.id === shelfId)
+      && shelf.books.some(entry => sameMedia(entry.book, book)));
 
   const removeBookShelf = (shelfId: string) => {
     if (bookShelf.value.length === 1) {
@@ -140,9 +106,11 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
   };
 
   const updateBookHistoryInfo = (bookItem: BookItem, chapter?: BookChapter) => {
+    if (!useSettingStore().recordHistory)
+      return;
     const previous = bookHistory.value.slice();
     const clonedChapter = chapter ? _.cloneDeep(chapter) : undefined;
-    const book = bookHistory.value.find(item => item.book.id === bookItem.id);
+    const book = bookHistory.value.find(item => sameMedia(item.book, bookItem));
     if (book) {
       book.lastReadTime = Date.now();
       if (!clonedChapter) {
@@ -159,6 +127,7 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
       bookHistory.value = [
         {
           book: bookItem,
+          _sourceScoped: true,
           lastReadChapter: chapter,
           lastReadTime: Date.now(),
         },
@@ -171,7 +140,7 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
       SyncTypes.BookHistory,
       previous,
       bookHistory.value,
-      bookItem.id,
+      bookItem,
     );
   };
 
@@ -182,15 +151,16 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
     const now = Date.now();
     for (const shelf of bookShelf.value) {
       for (const book of shelf.books) {
-        if (book.book.id === bookItem.id) {
+        if (sameMedia(book.book, bookItem)) {
           book.lastReadChapter = clonedChapter;
           book.lastReadTime = now;
           enqueueOp({
             type: SyncTypes.BookShelf,
             op: 'updateProgress',
-            entityId: bookItem.id,
+            entityId: syncKey(book, bookItem),
             parentId: shelf.id,
             payload: {
+              _sourceScoped: book._sourceScoped,
               book: stripBookForSync(book.book),
               lastReadChapter: clonedChapter,
               lastReadTime: now,
@@ -204,10 +174,10 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
     updateBookHistoryInfo(bookItem, clonedChapter);
   };
 
-  const clearBookHistory = () => {
+  const clearBookHistory = (id?: string, sourceId?: string) => {
     const previous = bookHistory.value.slice();
-    bookHistory.value = [];
-    syncHistoryDiff(SyncTypes.BookHistory, previous, []);
+    bookHistory.value = id ? previous.filter(item => item.book.id !== id || (sourceId != null && item.book.sourceId !== sourceId)) : [];
+    syncHistoryDiff(SyncTypes.BookHistory, previous, bookHistory.value);
   };
 
   const addToBookShelf = (book: BookItem, shelfId?: string) => {
@@ -216,22 +186,24 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
       return;
     const shelf = bookShelf.value.find(item => item.id === targetId);
     if (shelf) {
-      if (!shelf.books.find(b => b.book.id === book.id)) {
-        const lastReadTime = Date.now();
+      if (!shelf.books.find(b => sameMedia(b.book, book))) {
+        const createTime = Date.now();
         shelf.books.push({
           book,
-          lastReadTime,
+          _sourceScoped: true,
+          createTime,
         });
         enqueueOp({
           type: SyncTypes.BookShelf,
           op: 'upsertItem',
-          entityId: book.id,
+          entityId: mediaKey(book),
           parentId: targetId,
           payload: {
             book: stripBookForSync(book),
-            lastReadTime,
+            _sourceScoped: true,
+            createTime,
           },
-          clientUpdatedAt: lastReadTime,
+          clientUpdatedAt: createTime,
         });
       }
     }
@@ -241,44 +213,26 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
     const shelf = bookShelf.value.find(item => item.id === shelfId);
     if (!shelf)
       return;
-    _.remove(shelf.books, item => item.book.id === bookItem.id);
+    const [removed] = _.remove(shelf.books, item => sameMedia(item.book, bookItem));
+    if (!removed)
+      return;
     enqueueOp({
       type: SyncTypes.BookShelf,
       op: 'removeItem',
-      entityId: bookItem.id,
+      entityId: syncKey(removed, bookItem),
       parentId: shelfId,
       clientUpdatedAt: Date.now(),
     });
   };
 
-  const bookRefreshChapters = async () => {
-    const store = useStore();
-    await Promise.all(
-      bookShelf.value.map(async (shelf) => {
-        await Promise.all(
-          shelf.books.map(async (book) => {
-            const source = store.getBookSource(book.book.sourceId);
-            if (source) {
-              const detail = await store.bookDetail(source, book.book);
-              if (detail) {
-                book.book = detail;
-              }
-            }
-          }),
-        );
-      }),
-    );
-    showToast('刷新章节完成');
-  };
-
   const syncData = () => {
-    const clone = _.cloneDeep(bookShelf.value);
-    clone.forEach((shelf) => {
-      shelf.books.forEach((book) => {
-        book.book.chapters = undefined;
-      });
-    });
-    return clone;
+    return _.cloneDeep(bookShelf.value.map(shelf => ({
+      ...shelf,
+      books: shelf.books.map(entry => ({
+        ...entry,
+        book: { ...entry.book, chapters: undefined },
+      })),
+    })));
   };
 
   const loadSyncData = async (data: BookShelf[]) => {
@@ -290,16 +244,8 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
   };
 
   const clear = async () => {
-    bookShelf.value = [
-      {
-        id: nanoid(),
-        name: '默认书架',
-        books: [],
-        createTime: Date.now(),
-      },
-    ];
+    bookShelf.value = [{ ...defaultShelfMeta('books'), books: [] }];
     clearBookHistory();
-    await storage.clear();
   };
 
   /** 等待书架与阅读历史 KV hydrate 完成，避免冷启动时 getBookItem 拿不到书 */
@@ -321,7 +267,6 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
     storage,
     bookShelf,
     bookHistory,
-    tabIndex,
     createBookShelf,
     removeBookShelf,
     isBookInShelf,
@@ -332,7 +277,6 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
     updateBookHistoryInfo,
     clearBookHistory,
     deleteBookFromShelf,
-    bookRefreshChapters,
     syncData,
     loadSyncData,
     loadHistorySync,

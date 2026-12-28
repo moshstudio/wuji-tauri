@@ -62,7 +62,7 @@ export const routes: RouteRecordRaw[] = [
                 path: ':shelfId',
                 name: 'SongShelfDetail',
                 component: () => import('@/views/song/SongShelfDetail.vue'),
-                props: true,
+                props: route => ({ shelfId: route.params.shelfId, sourceId: route.query.sourceId }),
               },
             ],
           },
@@ -156,6 +156,26 @@ export const routes: RouteRecordRaw[] = [
         ],
       },
     ],
+  },
+  {
+    path: '/search',
+    name: 'GlobalSearch',
+    component: () => import('@/views/search/GlobalSearch.vue'),
+  },
+  {
+    path: '/checks',
+    name: 'SourceCheck',
+    component: () => import('@/views/source/SourceCheck.vue'),
+  },
+  {
+    path: '/offline',
+    name: 'OfflineBooks',
+    component: () => import('@/views/book/OfflineBooks.vue'),
+  },
+  {
+    path: '/history',
+    name: 'ActivityHistory',
+    component: () => import('@/views/history/ActivityHistory.vue'),
   },
   {
     path: '/download',
@@ -268,6 +288,7 @@ export const routes: RouteRecordRaw[] = [
         path: 'from-server',
         name: 'SyncFromServer',
         component: () => import('@/views/sync/FromServer.vue'),
+        meta: { keepAlive: false },
       },
       {
         path: 'taichi',
@@ -305,6 +326,12 @@ router.beforeEach(async (to, from, next) => {
   }
   else if (to.params.transition) {
     to.meta.transition = to.params.transition;
+  }
+  else if (to.name === 'SongPlayView' && from.name !== 'SongPlayView') {
+    to.meta.transition = 'player-open';
+  }
+  else if (from.name === 'SongPlayView' && to.name !== 'SongPlayView') {
+    to.meta.transition = 'player-close';
   }
   else if (isSameType(to, from)) {
     const toDepth = getDepth(to);

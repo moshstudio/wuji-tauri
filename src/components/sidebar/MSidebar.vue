@@ -16,14 +16,14 @@ interface SidebarOption {
 const options: SidebarOption[] = [
   {
     text: '管理订阅源',
-    color: '#1989fa',
+    color: 'var(--van-primary-color)',
     onClick: () => {
       router.push({ name: 'SourceManage' });
     },
   },
   {
     text: '订阅源市场',
-    color: '#07c160',
+    color: 'var(--van-success-color)',
     onClick: () => {
       router.push({ name: 'SourceMarket' });
     },
@@ -51,11 +51,13 @@ const options: SidebarOption[] = [
 
 <template>
   <div>
-    <van-icon
-      name="wap-nav"
-      class="cursor-pointer text-[--van-text-color]"
+    <button
+      class="media-tool text-[--van-text-color]"
+      aria-label="打开侧边栏" :aria-expanded="displayStore.showLeftPopup"
       @click="displayStore.showLeftPopup = !displayStore.showLeftPopup"
-    />
+    >
+      <van-icon name="wap-nav" size="20" />
+    </button>
     <van-popup
       v-model:show="displayStore.showLeftPopup"
       close-on-popstate
@@ -63,9 +65,9 @@ const options: SidebarOption[] = [
       position="left"
       teleport="body"
       destroy-on-close
-      :style="{ width: '150px', height: '100%' }"
+      :style="{ width: 'min(224px, 80vw)', height: '100%' }"
     >
-      <div class="p-2">
+      <div class="p-4">
         <!-- Logo 和软件名 -->
         <div class="my-5 flex flex-col items-center justify-center">
           <!-- <van-image width="50" height="50" radius="4" :src="logo" /> -->
@@ -75,7 +77,7 @@ const options: SidebarOption[] = [
         </div>
         <MLoginButton :user-info="serverStore.userInfo" />
 
-        <van-cell-group>
+        <van-cell-group class="mt-4">
           <van-cell
             v-for="(option, index) in options"
             :key="index"

@@ -2,26 +2,24 @@
 import type { VideoItem } from '@wuji-tauri/source-extension';
 import type { VideoSource } from '@/types';
 import type { VideoHistory } from '@/types/video';
-import { onMountedOrActivated } from '@vant/use';
 import { storeToRefs } from 'pinia';
 import { showConfirmDialog, showLoadingToast, showToast } from 'vant';
-import { ref, triggerRef } from 'vue';
+import { ref } from 'vue';
 import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
+import { useSourceSearch } from '@/hooks/useSourceSearch';
 import AppVideoList from '@/layouts/app/video/VideoList.vue';
 import DesktopVideoList from '@/layouts/desktop/video/VideoList.vue';
 import { router } from '@/router';
 import {
-  useDisplayStore,
   useStore,
   useSubscribeSourceStore,
   useVideoShelfStore,
 } from '@/store';
-import { createCancellableFunction } from '@/utils/cancelableFunction';
 import { shouldLoadHomeRecommend } from '@/utils/homeRecommend';
 import { ensureSource } from '@/utils/sourceAccess';
+import { listAction } from '@/utils/sourceListRequest';
 
 const store = useStore();
-const displayStore = useDisplayStore();
 const videoShelfStore = useVideoShelfStore();
 const subscribeStore = useSubscribeSourceStore();
 const { videoHistory } = storeToRefs(videoShelfStore);
@@ -29,7 +27,7 @@ const { videoSources } = storeToRefs(store);
 
 const searchValue = ref('');
 
-const recommend = createCancellableFunction(
+const recommend = listAction(
   async (signal: AbortSignal, force: boolean = false) => {
     await Promise.all(
       videoSources.value.map(async (source) => {
@@ -37,40 +35,17 @@ const recommend = createCancellableFunction(
           return;
         if (signal.aborted)
           return;
-        await store.videoRecommendList(source);
+        await store.videoRecommendList(source, 1, undefined, signal);
       }),
     );
   },
 );
 
-// 首次进入本页，或启用源后首次返回时：仅加载尚未尝试过的源（失败过的不自动重试）
-onMountedOrActivated(async () => {
-  await subscribeStore.waitForLoaded(10000, false);
-  void recommend();
-});
+const search = useSourceSearch(videoSources, searchValue, recommend, {
+  list: (source, text, signal) => store.videoSearch(source, text, 1, signal),
+}, () => subscribeStore.waitForLoaded(10000, false));
 
-const search = createCancellableFunction(async (signal: AbortSignal) => {
-  const keyword = searchValue.value;
-  const t = displayStore.showToast();
-  if (!keyword) {
-    await recommend(true);
-  }
-  else {
-    await Promise.all(
-      videoSources.value.map(async (source) => {
-        if (signal.aborted)
-          return;
-        await store.videoSearch(source, keyword, 1);
-      }),
-    );
-  }
-  triggerRef(videoSources);
-  displayStore.closeToast(t);
-});
-async function loadType(source: VideoSource, type?: string) {
-  await store.videoRecommendList(source, 1, type);
-}
-const toPage = createCancellableFunction(
+const toPage = listAction(
   async (
     signal: AbortSignal,
     source: VideoSource,
@@ -88,10 +63,10 @@ const toPage = createCancellableFunction(
       : null;
     try {
       if (!searchValue.value) {
-        await store.videoRecommendList(source, pageNo, type);
+        await store.videoRecommendList(source, pageNo, type, signal);
       }
       else {
-        await store.videoSearch(source, searchValue.value, pageNo);
+        await store.videoSearch(source, searchValue.value, pageNo, signal);
       }
     }
     finally {
@@ -127,17 +102,17 @@ async function hisrotyToVideo(video: VideoHistory) {
   });
 }
 
-function clearHistory() {
+function clearHistory(id?: string, sourceId?: string) {
   showConfirmDialog({
     title: '提示',
-    message: '确定要清空历史记录吗？',
+    message: id ? '移除此条历史？已开启的历史同步会同步删除记录。' : '清空本分类历史？已开启的历史同步会同步删除记录。',
     confirmButtonText: '确定',
     cancelButtonText: '取消',
   }).then((confirm) => {
     if (confirm === 'confirm') {
-      videoShelfStore.clearVideoHistory();
+      videoShelfStore.clearVideoHistory(id, sourceId);
     }
-  });
+  }).catch(() => {});
 }
 
 async function openBaseUrl(source: VideoSource) {

@@ -101,9 +101,14 @@ export function findTimelineIndexAtChar(
 ): number {
   if (!timeline.length)
     return -1;
-  for (let i = 0; i < timeline.length; i++) {
-    if (charIndex < timeline[i].charEnd)
-      return i;
+  let lo = 0;
+  let hi = timeline.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (charIndex < timeline[mid].charEnd)
+      hi = mid;
+    else
+      lo = mid + 1;
   }
-  return timeline.length - 1;
+  return lo;
 }

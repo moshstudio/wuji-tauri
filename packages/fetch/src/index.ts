@@ -1,12 +1,6 @@
 import type { BaseDirectory } from '@tauri-apps/plugin-fs';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import imageCompression from 'browser-image-compression';
-import imageCompressionCode from './assets/browser-image-compression.js?raw';
-
-const blob = new Blob([imageCompressionCode], {
-  type: 'application/javascript',
-});
-const imageCompressionUrl = URL.createObjectURL(blob);
+import { sendWithTimeout } from './sendWithTimeout';
 
 export interface Proxy {
   /**
@@ -205,14 +199,6 @@ async function formatClientConfig(
   const verify = init?.verify;
   const noProxy = init?.noProxy;
 
-  if (init) {
-    delete init.maxRedirections;
-    delete init.connectTimeout;
-    delete init.proxy;
-    delete init.verify;
-    delete init.noProxy;
-  }
-
   // Headers / Request 可能丢弃 Cookie 等禁止头；先从原始 init 取出
   const rawCookie = extractRawHeader(init?.headers, 'cookie');
 
@@ -303,23 +289,16 @@ async function _fetch(
     clientConfig,
   });
 
-  const abort = () => invoke('plugin:fetch-plugin|fetch_cancel', { rid });
-
-  // abort early here if needed
-  if (init?.signal?.aborted) {
-    // we don't care about the result of this proimse
-    abort();
-    throw new Error(ERROR_REQUEST_CANCELLED);
-  }
-
-  init?.signal?.addEventListener('abort', () => void abort());
+  const abort = () => {
+    void invoke('plugin:fetch-plugin|fetch_cancel', { rid }).catch(() => {});
+  };
 
   interface FetchSendResponse {
     status: number;
     statusText: string;
     headers: [[string, string]];
     url: string;
-    rid: number;
+    rid: number | null;
   }
 
   const sendTimeoutMs = Math.max(clientConfig.connectTimeout ?? 15_000, 30_000);
@@ -330,24 +309,16 @@ async function _fetch(
     url,
     headers: responseHeaders,
     rid: responseRid,
-  } = await Promise.race([
-    invoke<FetchSendResponse>('plugin:fetch-plugin|fetch_send', { rid }),
-    new Promise<never>((_, reject) => {
-      const timer = setTimeout(() => {
-        void abort();
-        reject(
-          new Error(
-            `fetch_send timeout after ${sendTimeoutMs}ms: ${clientConfig.url}`,
-          ),
-        );
-      }, sendTimeoutMs + 5_000);
-      init?.signal?.addEventListener('abort', () => clearTimeout(timer));
-    }),
-  ]);
+  } = await sendWithTimeout(
+    () => invoke<FetchSendResponse>('plugin:fetch-plugin|fetch_send', { rid }),
+    abort,
+    sendTimeoutMs + 5_000,
+    init?.signal,
+  );
 
   // no body for 101, 103, 204, 205 and 304
   // see https://fetch.spec.whatwg.org/#null-body-status
-  const readableStreamBody = [101, 103, 204, 205, 304].includes(status)
+  const readableStreamBody = responseRid === null || [101, 103, 204, 205, 304].includes(status)
     ? null
     : new ReadableStream({
         start: (controller) => {
@@ -457,7 +428,7 @@ export async function fetch(
     return await runOnce(init);
   }
   catch (error) {
-    if (init?.noProxy !== true) {
+    if (!init?.signal?.aborted && init?.noProxy !== true) {
       try {
         return await runOnce({ ...init, noProxy: true });
       }
@@ -513,6 +484,7 @@ export async function cachedFetch(
           type: blob.type || 'image/png',
         });
         try {
+          const { imageCompression, imageCompressionUrl } = await import('./compression');
           const compressedFile = await imageCompression(file, {
             maxSizeMB: 0.5, // 最大文件大小（MB）
             maxWidthOrHeight: 800, // 最大宽/高

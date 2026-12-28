@@ -48,6 +48,7 @@ export interface ComicList {
 export type ComicsList = ComicList | ComicList[];
 
 export interface ComicItemInShelf {
+  _sourceScoped?: boolean;
   comic: ComicItem;
   lastReadChapter?: ComicChapter;
   lastReadTime?: number;

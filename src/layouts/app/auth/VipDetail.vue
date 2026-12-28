@@ -1,367 +1,114 @@
 <script setup lang="ts">
 import type { Feature, MembershipPlan, UserInfo } from '@/types/user';
-import { onMountedOrActivated } from '@vant/use';
+import { useNow } from '@vueuse/core';
 import { format } from 'date-fns';
-import { storeToRefs } from 'pinia';
-import { computed, onDeactivated, onUnmounted, ref, watch } from 'vue';
-import MNavBar from '@/components/header/MNavBar.vue';
-import HorizonList from '@/components/list/HorizonList.vue';
-import { useDisplayStore } from '@/store/displayStore';
-import {
-  isMembershipOrderValid,
-  MembershipPlanBillingCycle,
-  MembershipPlanLevel,
-} from '@/types/user';
+import { computed, reactive, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import ContentState from '@/components/ContentState.vue';
+import ManagementPage from '@/components/ManagementPage.vue';
+import { MembershipPlanBillingCycle as Cycle, isMembershipOrderValid, MembershipPlanLevel as Level } from '@/types/user';
 
 const props = defineProps<{
   membershipPlans?: MembershipPlan[];
   userInfo?: UserInfo;
   featureList?: Feature[];
-  isExist: (
-    level: MembershipPlanLevel,
-    cycle: MembershipPlanBillingCycle,
-  ) => boolean;
-  getPayUrl: (plan: MembershipPlan) => void;
+  loading: boolean;
+  failed: boolean;
+  paying: boolean;
 }>();
+defineEmits<{ refresh: []; pay: [plan: MembershipPlan] }>();
 
-const displayStore = useDisplayStore();
-const { isAppView } = storeToRefs(displayStore);
-
-const now = ref(Date.now());
-
-onMountedOrActivated(() => {
-  const timer = setInterval(() => {
-    now.value = Date.now();
-  }, 1000);
-  onDeactivated(() => {
-    clearInterval(timer);
-  });
-  onUnmounted(() => {
-    clearInterval(timer);
-  });
-});
-
-const isVip = computed(() => {
-  return (
-    isMembershipOrderValid(props.userInfo?.vipMembershipPlan, now.value)
-    || isMembershipOrderValid(props.userInfo?.proMembershipPlan, now.value)
-  );
-});
-
-const vipPlans = computed(() => {
-  return (
-    props.membershipPlans?.filter(
-      plan => plan.level === MembershipPlanLevel.Vip,
-    ) || []
-  );
-});
-const proPlans = computed(() => {
-  return (
-    props.membershipPlans?.filter(
-      plan => plan.level === MembershipPlanLevel.Pro,
-    ) || []
-  );
-});
-
-const active = ref(0);
-const selectedVipPlan = ref<MembershipPlan>();
-const selectedProPlan = ref<MembershipPlan>();
-const payMethod = ref<'alipay' | 'wechat'>('alipay');
-
-function selectVipPlan(plan: MembershipPlan) {
-  selectedVipPlan.value = plan;
-}
-function selectProPlan(plan: MembershipPlan) {
-  selectedProPlan.value = plan;
-}
-
-const displayFeatures = computed(() => {
-  if (!props.featureList)
+const router = useRouter();
+const now = useNow({ interval: 1000 });
+const active = ref(Level.Vip);
+const chosen = reactive<Partial<Record<Level, string>>>({});
+const cycles = { [Cycle.Monthly]: '月费', [Cycle.Quarterly]: '季费', [Cycle.Yearly]: '年费', [Cycle.Lifetime]: '永久' };
+const levels = [Level.Vip, Level.Pro] as const;
+const memberships = computed(() => levels.flatMap((level) => {
+  const order = level === Level.Vip ? props.userInfo?.vipMembershipPlan : props.userInfo?.proMembershipPlan;
+  if (!order || !isMembershipOrderValid(order, now.value.getTime()))
     return [];
-  return props.featureList
-    .filter(f => active.value === 0 ? f.enableVip : f.enablePro)
-    .sort((a, b) => a.sortOrder - b.sortOrder);
-});
-watch(
-  vipPlans,
-  (plans) => {
-    if (plans.length > 0 && !selectedVipPlan.value) {
-      selectedVipPlan.value = plans[0];
-    }
-  },
-  { immediate: true },
-);
-watch(
-  proPlans,
-  (plans) => {
-    if (plans.length > 0 && !selectedProPlan.value) {
-      selectedProPlan.value = plans[0];
-    }
-  },
-  { immediate: true },
-);
+  return [{ level, expires: format(order.endDate, 'yyyy-MM-dd') }];
+}));
+const offers = computed(() => levels.map((level) => {
+  const plans = props.membershipPlans?.filter(p => p.level === level && p.isActive !== false) || [];
+  const features = props.featureList?.filter(f => level === Level.Vip ? f.enableVip : f.enablePro)
+    .sort((a, b) => a.sortOrder - b.sortOrder) || [];
+  return { level, plans, features, selected: plans.find(plan => plan._id === chosen[level]) || plans[0] };
+}));
+
+function planHint(plan: MembershipPlan) {
+  if (plan.billingCycle === Cycle.Lifetime)
+    return '长期有效';
+  if (plan.billingCycle === Cycle.Monthly)
+    return '1 个月';
+  if (plan.billingCycle !== Cycle.Yearly && plan.billingCycle !== Cycle.Quarterly)
+    return '';
+  const months = plan.billingCycle === Cycle.Yearly ? 12 : 3;
+  return `每月约 ¥${(plan.price / months).toFixed(2)}`;
+}
 </script>
 
 <template>
-  <div
-    class="relative flex h-full w-full flex-col bg-[var(--van-background-color)]"
-  >
-    <MNavBar title="会员计划" />
-    <div
-      class="flex flex-grow flex-col overflow-hidden"
-      :class="{ 'p-4': !isAppView }"
-    >
-      <!-- 会员状态显示 -->
-      <div v-if="isVip" class="px-4 py-3 shadow-sm">
-        <div class="mb-1 text-sm text-gray-600 dark:text-gray-300">
-          您的会员
-        </div>
-        <div
-          v-if="isMembershipOrderValid(userInfo?.vipMembershipPlan, now)"
-          class="flex items-center gap-2"
+  <ManagementPage title="会员中心" :right-text="loading || paying ? '' : '刷新'" @action="$emit('refresh')">
+    <div class="media-options">
+      <van-cell-group>
+        <van-cell v-if="!userInfo?.email" title="登录后查看会员状态" value="登录" is-link @click="router.push({ name: 'Login' })" />
+        <van-cell v-else-if="!memberships.length" title="当前会员" value="暂未开通" />
+        <van-cell v-for="item in memberships" :key="item.level" :title="`${item.level.toUpperCase()} 会员`" :value="`${item.expires} 到期`" />
+      </van-cell-group>
+      <ContentState v-if="loading" loading title="正在加载会员方案" />
+      <ContentState v-else-if="failed" error title="会员方案加载失败" action="重新加载" @action="$emit('refresh')" />
+      <van-tabs v-else v-model:active="active" shrink :swipeable="!paying" animated>
+        <van-tab
+          v-for="offer in offers" :key="offer.level" :name="offer.level" :title="`${offer.level.toUpperCase()} 会员`" :disabled="paying"
         >
-          <p class="w-8 font-bold text-orange-500">
-            VIP
-          </p>
-          <p
-            v-if="userInfo?.vipMembershipPlan?.endDate"
-            class="text-xs text-gray-500 dark:text-gray-400"
-          >
-            {{ format(userInfo.vipMembershipPlan.endDate, 'yyyy年MM月dd日') }}到期
-          </p>
-        </div>
-        <div
-          v-if="isMembershipOrderValid(userInfo?.proMembershipPlan, now)"
-          class="mt-1 flex items-center gap-2"
-        >
-          <p class="w-8 font-bold text-pink-500">
-            PRO
-          </p>
-          <p
-            v-if="userInfo?.proMembershipPlan?.endDate"
-            class="text-xs text-gray-500 dark:text-gray-400"
-          >
-            {{
-              format(userInfo.proMembershipPlan.endDate, 'yyyy年MM月dd日')
-            }}到期
-          </p>
-        </div>
-      </div>
-      <div v-else class="flex h-12 items-center px-4 py-3 shadow-sm">
-        <span class="text-sm text-gray-600 dark:text-gray-300">
-          您未开通任何会员
-        </span>
-      </div>
-
-      <van-tabs
-        v-model:active="active"
-        shrink
-        animated
-        swipeable
-        class="flex-grow overflow-auto"
-      >
-        <van-tab title="VIP会员">
-          <div v-if="vipPlans.length > 0" class="p-4">
-            <HorizonList class="mb-6 gap-3">
-              <div
-                v-for="plan in vipPlans"
-                :key="plan._id"
-                class="flex h-36 w-28 shrink-0 flex-col items-center justify-start rounded-xl border-2 p-4 transition-all duration-200"
-                :class="{
-                  'border-orange-400 bg-gradient-to-br from-orange-50 to-amber-50 shadow-md dark:from-orange-900/30 dark:to-amber-900/30':
-                    selectedVipPlan?._id === plan._id,
-                  '!dark:bg-gray-800 border-gray-200 !bg-white dark:border-gray-700 dark:!bg-gray-800':
-                    selectedVipPlan?._id !== plan._id,
-                }"
-                @click="selectVipPlan(plan)"
-              >
-                <p
-                  class="mb-2 text-center font-bold text-gray-800 dark:text-gray-200"
+          <div class="media-options pt-3" :inert="active !== offer.level">
+            <template v-if="offer.selected">
+              <div class="plans" role="group" aria-label="会员方案">
+                <button
+                  v-for="plan in offer.plans" :key="plan._id" class="media-card plan"
+                  :aria-pressed="plan._id === offer.selected._id" :class="{ 'is-selected': plan._id === offer.selected._id }"
+                  :disabled="paying" @click="chosen[offer.level] = plan._id"
                 >
-                  {{
-                    plan.billingCycle === MembershipPlanBillingCycle.Lifetime
-                      ? '永久'
-                      : plan.billingCycle === MembershipPlanBillingCycle.Yearly
-                        ? '年费'
-                        : plan.billingCycle === MembershipPlanBillingCycle.Quarterly
-                          ? '季费'
-                          : '月费'
-                  }}
-                </p>
-                <div
-                  class="flex items-baseline gap-1 text-orange-600 dark:text-orange-400"
-                >
-                  <span class="text-sm">¥</span>
-                  <span class="text-2xl font-bold">{{ plan.price }}</span>
-                </div>
-                <p
-                  class="mt-2 line-clamp-2 text-center text-xs text-gray-500 dark:text-gray-400"
-                >
-                  {{
-                    plan.billingCycle === MembershipPlanBillingCycle.Lifetime
-                      ? '一次购买永久有效'
-                      : plan.billingCycle === MembershipPlanBillingCycle.Yearly
-                        ? `平均每月¥${(plan.price / 12).toFixed(2)}`
-                        : plan.billingCycle === MembershipPlanBillingCycle.Quarterly
-                          ? `平均每月¥${(plan.price / 3).toFixed(2)}`
-                          : '灵活选择'
-                  }}
-                </p>
+                  <van-icon v-if="plan._id === offer.selected._id" class="absolute right-2 top-2" name="success" size="15" />
+                  <span class="text-sm">{{ cycles[plan.billingCycle] || plan.name }}</span>
+                  <strong class="break-all text-xl">¥{{ plan.price }}</strong>
+                  <span class="text-xs text-[--van-text-color-2]">{{ planHint(plan) }}</span>
+                </button>
               </div>
-            </HorizonList>
-
-            <van-radio-group v-model="payMethod" class="mb-6">
-              <van-cell-group inset>
-                <van-cell title="支付宝" clickable @click="payMethod = 'alipay'">
-                  <template #right-icon>
-                    <van-radio name="alipay" />
-                  </template>
-                </van-cell>
+              <van-cell-group>
+                <van-cell title="支付方式" value="支付宝" />
               </van-cell-group>
-            </van-radio-group>
-
-            <div class="flex justify-center">
-              <van-button
-                type="primary"
-                size="large"
-                class="w-4/5 rounded-full border-0 bg-gradient-to-r from-orange-500 to-amber-500 shadow-lg"
-                @click="selectedVipPlan && getPayUrl(selectedVipPlan)"
-              >
-                <span class="pr-1">¥{{ selectedVipPlan?.price }}</span>
-                <span>立即开通</span>
+              <van-button v-if="userInfo?.email" type="primary" block :loading="paying" loading-text="正在打开支付页" @click="$emit('pay', offer.selected)">
+                开通 {{ offer.level.toUpperCase() }} {{ cycles[offer.selected.billingCycle] || offer.selected.name }} · ¥{{ offer.selected.price }}
               </van-button>
-            </div>
-            <!-- 会员特权说明 -->
-            <div class="pb-6 pt-2">
-              <van-cell-group
-                inset
-                :title="active === 0 ? 'VIP专属特权' : 'PRO专属特权'"
-              >
-                <van-cell
-                  v-for="f in displayFeatures"
-                  :key="f.key"
-                  :title="f.label"
-                  :label="f.description"
-                />
-                <van-cell v-if="!displayFeatures.length" title="专属功能开发中..." />
-              </van-cell-group>
-              <div
-                class="mt-4 text-center text-xs text-gray-500 dark:text-gray-400"
-              >
-                客服支持qq: 3976424284
-              </div>
-            </div>
-          </div>
-          <div v-else class="flex flex-col items-center justify-center pt-20">
-            <van-empty description="暂未开放该会员方案" />
-          </div>
-        </van-tab>
-
-        <van-tab title="PRO会员">
-          <div v-if="proPlans.length > 0" class="p-4">
-            <HorizonList class="mb-6 gap-3">
-              <div
-                v-for="plan in proPlans"
-                :key="plan._id"
-                class="flex h-36 w-28 shrink-0 flex-col items-center justify-start rounded-xl border-2 p-4 transition-all duration-200"
-                :class="{
-                  'border-purple-400 bg-gradient-to-br from-purple-50 to-pink-50 shadow-md dark:from-purple-900/30 dark:to-pink-900/30':
-                    selectedProPlan?._id === plan._id,
-                  'border-gray-200 !bg-white dark:border-gray-700 dark:!bg-gray-800':
-                    selectedProPlan?._id !== plan._id,
-                }"
-                @click="selectProPlan(plan)"
-              >
-                <p
-                  class="mb-2 line-clamp-2 text-center font-bold text-gray-800 dark:text-gray-200"
-                >
-                  {{
-                    plan.billingCycle === MembershipPlanBillingCycle.Lifetime
-                      ? '永久'
-                      : plan.billingCycle === MembershipPlanBillingCycle.Yearly
-                        ? '年费'
-                        : plan.billingCycle === MembershipPlanBillingCycle.Quarterly
-                          ? '季费'
-                          : '月费'
-                  }}
-                </p>
-                <div
-                  class="flex items-baseline gap-1 text-purple-600 dark:text-purple-400"
-                >
-                  <span class="text-sm">¥</span>
-                  <span class="text-2xl font-bold">{{ plan.price }}</span>
-                </div>
-                <p
-                  class="mt-2 line-clamp-2 text-center text-xs text-gray-500 dark:text-gray-400"
-                >
-                  {{
-                    plan.billingCycle === MembershipPlanBillingCycle.Lifetime
-                      ? '一次购买永久有效'
-                      : plan.billingCycle === MembershipPlanBillingCycle.Yearly
-                        ? `平均每月¥${(plan.price / 12).toFixed(2)}`
-                        : plan.billingCycle === MembershipPlanBillingCycle.Quarterly
-                          ? `平均每月¥${(plan.price / 3).toFixed(2)}`
-                          : '尊享体验'
-                  }}
-                </p>
-              </div>
-            </HorizonList>
-
-            <van-radio-group v-model="payMethod" class="mb-6">
-              <van-cell-group inset>
-                <van-cell title="支付宝" clickable @click="payMethod = 'alipay'">
-                  <template #right-icon>
-                    <van-radio name="alipay" />
-                  </template>
-                </van-cell>
-              </van-cell-group>
-            </van-radio-group>
-
-            <div class="flex justify-center">
-              <van-button
-                type="primary"
-                size="large"
-                class="w-4/5 rounded-full border-0 bg-gradient-to-r from-purple-500 to-pink-500 shadow-lg"
-                @click="selectedProPlan && getPayUrl(selectedProPlan)"
-              >
-                <span class="pr-1">¥{{ selectedProPlan?.price }}</span>
-                <span>立即开通</span>
+              <van-button v-else type="primary" block @click="router.push({ name: 'Login' })">
+                登录后开通
               </van-button>
-            </div>
-            <!-- 会员特权说明 -->
-            <div class="pb-6 pt-2">
-              <van-cell-group
-                inset
-                :title="active === 0 ? 'VIP专属特权' : 'PRO专属特权'"
-              >
-                <van-cell
-                  v-for="f in displayFeatures"
-                  :key="f.key"
-                  :title="f.label"
-                  :label="f.description"
-                />
-                <van-cell v-if="!displayFeatures.length" title="更多功能实现中..." />
+            </template>
+            <ContentState v-else icon="info-o" title="暂无可选方案" />
+            <section v-if="offer.features.length">
+              <h2 class="option-heading">
+                {{ offer.level.toUpperCase() }} 会员权益
+              </h2>
+              <van-cell-group>
+                <van-cell v-for="item in offer.features" :key="item.key" :title="item.label" :label="item.description" />
               </van-cell-group>
-              <div
-                class="mt-4 text-center text-xs text-gray-500 dark:text-gray-400"
-              >
-                客服支持qq: 3976424284
-              </div>
-            </div>
-          </div>
-          <div v-else class="flex flex-col items-center justify-center pt-20">
-            <van-empty description="暂未开放该会员方案" />
+            </section>
           </div>
         </van-tab>
       </van-tabs>
+      <p class="select-text py-2 text-center text-xs text-[--van-text-color-2]">
+        客服 QQ 3976424284
+      </p>
     </div>
-  </div>
+  </ManagementPage>
 </template>
 
-<style scoped lang="less">
-:deep(.van-tabs__nav) {
-  background-color: transparent;
-}
-
-/* 暗色模式适配 */
+<style scoped>
+:deep(.van-tabs__wrap) { border-radius: var(--media-radius); }
+.plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); gap: var(--media-space); }
+.plan { position: relative; border: 1px solid var(--van-border-color); display: grid; gap: 8px; padding: 16px 8px; }
+.plan.is-selected { color: var(--van-primary-color); }
 </style>

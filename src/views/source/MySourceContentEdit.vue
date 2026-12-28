@@ -30,7 +30,7 @@ const sourceContent = computed(() => {
   );
 });
 
-async function save(source: MarketSource, sourceContent: MarketSourceContent) {
+async function save(_source: MarketSource, sourceContent: MarketSourceContent) {
   await serverStore.updateMarketSourceContent(sourceContent);
 }
 

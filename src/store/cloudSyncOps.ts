@@ -1,9 +1,11 @@
-import type { CloudSyncOp, SyncTypes } from '@wuji-tauri/sync';
+import type { CloudSyncOp } from '@wuji-tauri/sync';
 import {
+  claimLegacySync,
   createPendingQueue,
   getOrCreateDeviceId,
 } from '@wuji-tauri/sync';
 import { nanoid } from 'nanoid';
+import { mapShelfEntry } from '@/utils/shelfIdentity';
 
 const browserStorage = {
   getItem(key: string) {
@@ -38,43 +40,32 @@ const browserStorage = {
   },
 };
 
-let allowed = false;
-let typeEnabledChecker: ((type: SyncTypes) => boolean) | null = null;
 let dirtyNotifier: (() => void) | null = null;
 
 const queue = createPendingQueue({
   storage: browserStorage,
   randomId: () => nanoid(),
   getDeviceId: () => getOrCreateDeviceId(browserStorage, nanoid),
-  canEnqueue: () => allowed,
-  isTypeEnabled: (type) => {
-    if (typeEnabledChecker)
-      return typeEnabledChecker(type);
-    return true;
-  },
   onDirty: () => dirtyNotifier?.(),
 });
 
-export function bindCloudSyncSession(params: {
-  userId?: string;
-  canEnqueue: boolean;
-}) {
-  allowed = !!params.canEnqueue && !!params.userId;
-  queue.bindUser(params.userId);
+export function claimLegacySession(userId?: string) {
+  claimLegacySync(browserStorage, userId);
+}
+
+// 离线、权限待加载或暂停同步时仍记录本地操作，调度器负责控制网络权限。
+export function bindCloudSyncSession(userId?: string) {
+  queue.bindUser(userId);
 }
 
 export function setCloudSyncDirtyNotifier(fn: (() => void) | null) {
   dirtyNotifier = fn;
 }
 
-export function setCloudSyncTypeEnabledChecker(
-  fn: ((type: SyncTypes) => boolean) | null,
-) {
-  typeEnabledChecker = fn;
-}
+export const batchEnqueue = queue.batchEnqueue;
 
 export function enqueueOp(op: CloudSyncOp) {
-  return queue.enqueueOp(op);
+  return queue.enqueueOp(op.payload ? { ...op, payload: mapShelfEntry(op.type, op.payload, true) } : op);
 }
 export function hasPendingOps() {
   return queue.hasPendingOps();

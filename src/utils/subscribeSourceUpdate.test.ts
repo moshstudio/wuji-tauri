@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it } from 'node:test'; // eslint-disable-line test/no-import-node-test
 import {
   formatSubscribeSourcesUpdateNotify,
   isMarketSourceUnavailableMessage,
   parseServerErrorMessage,
+  readMarketSource,
 } from './subscribeSourceUpdate';
 
 describe('subscribeSourceUpdate messages', () => {
@@ -48,5 +49,25 @@ describe('subscribeSourceUpdate messages', () => {
       }),
       { type: 'warning', message: '更新完成，2 个订阅源无法更新' },
     );
+  });
+});
+
+describe('readMarketSource', () => {
+  it('handles missing, empty and malformed packages from old and new servers', async () => {
+    for (const response of [
+      new Response(null, { status: 404 }),
+      new Response(''),
+      new Response('not json'),
+      Response.json(null),
+      Response.json({ _id: 'empty', sourceContents: [] }),
+      Response.json({ _id: 'missing' }),
+    ]) {
+      assert.equal(await readMarketSource(response), undefined);
+    }
+  });
+
+  it('keeps a usable package intact', async () => {
+    const source = { _id: 'valid', sourceContents: [{ _id: 'item' }] };
+    assert.deepEqual(await readMarketSource(Response.json(source)), source);
   });
 });

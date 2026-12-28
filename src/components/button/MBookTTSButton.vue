@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { ReaderResult } from '@/utils/reader/types';
-import { Icon } from '@iconify/vue';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import MembershipFeatureWrap from '@/components/badge/MembershipFeatureWrap.vue';
 import { useServerStore, useTTSStore } from '@/store';
@@ -106,8 +105,8 @@ const remainingTime = computed(() => {
 </script>
 
 <template>
-  <div
-    class="van-haptics-feedback flex flex-col items-center gap-1 p-2"
+  <button
+    type="button"
     @click="
       () => {
         if (ttsStore.isReading) {
@@ -120,28 +119,18 @@ const remainingTime = computed(() => {
     "
   >
     <template v-if="!ttsStore.isReading">
-      <Icon icon="uil:ear" width="20" height="20" />
+      <van-icon name="volume-o" size="20" />
       听书
     </template>
     <template v-else-if="ttsStore.autoStopOptions.enable">
-      <Icon
-        icon="material-symbols-light:stop-circle-outline"
-        width="24"
-        height="24"
-        color="var(--van-primary-color)"
-      />
-      <span class="text-xs">{{ remainingTime }}</span>
+      <van-icon name="stop-circle-o" size="20" color="var(--van-primary-color)" />
+      <span class="text-xs leading-5 tabular-nums">{{ remainingTime }}</span>
     </template>
     <template v-else>
-      <Icon
-        icon="material-symbols-light:stop-circle-outline"
-        width="24"
-        height="24"
-        color="var(--van-primary-color)"
-      />
-      <span class="text-xs">听书中</span>
+      <van-icon name="stop-circle-o" size="20" color="var(--van-primary-color)" />
+      <span>听书中</span>
     </template>
-  </div>
+  </button>
 
   <van-dialog
     v-model:show="showDialog"
@@ -231,6 +220,7 @@ const remainingTime = computed(() => {
 
   <van-action-sheet
     v-model:show="showVoiceSheet"
+    class="media-sheet"
     title="选择声音"
     teleport="body"
   >
@@ -287,7 +277,7 @@ const remainingTime = computed(() => {
 
 .tts-header h3 {
   color: var(--van-text-color);
-  font-size: 18px;
+  font-size: var(--media-title-size);
   font-weight: 600;
   line-height: 1.4;
 }
@@ -295,13 +285,13 @@ const remainingTime = computed(() => {
 .tts-header p {
   margin-top: 3px;
   color: var(--van-text-color-2);
-  font-size: 12px;
+  font-size: var(--media-label-size);
 }
 
 .tts-close {
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: var(--media-control-height);
+  height: var(--media-control-height);
   place-items: center;
   color: var(--van-text-color-2);
   font-size: 20px;
@@ -349,7 +339,7 @@ const remainingTime = computed(() => {
 .tts-setting-value {
   overflow: hidden;
   color: var(--van-text-color-2);
-  font-size: 12px;
+  font-size: var(--media-label-size);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -371,13 +361,13 @@ const remainingTime = computed(() => {
   justify-content: space-between;
   margin-bottom: 10px;
   color: var(--van-text-color);
-  font-size: 13px;
+  font-size: var(--media-control-size);
   font-weight: 500;
 }
 
 .tts-section-head span:last-child {
   color: var(--van-text-color-2);
-  font-size: 12px;
+  font-size: var(--media-label-size);
   font-weight: 400;
 }
 
@@ -393,9 +383,9 @@ const remainingTime = computed(() => {
 }
 
 .tts-segments button {
-  height: 34px;
+  min-height: var(--media-control-height);
   color: var(--van-text-color-2);
-  font-size: 12px;
+  font-size: var(--media-label-size);
   background: var(--van-background-2);
   border: 1px solid transparent;
   border-radius: 10px;
@@ -404,7 +394,7 @@ const remainingTime = computed(() => {
 
 .tts-segments button.active {
   color: var(--van-primary-color);
-  background: var(--van-background);
+  background: var(--media-selected);
   border-color: var(--van-primary-color);
 }
 
@@ -419,12 +409,7 @@ const remainingTime = computed(() => {
   color: white;
   font-size: 15px;
   font-weight: 500;
-  background: var(--van-primary-color);
+  background: var(--media-solid);
   border-radius: 12px;
 }
-
-.tts-start:active {
-  opacity: 0.82;
-}
-
 </style>

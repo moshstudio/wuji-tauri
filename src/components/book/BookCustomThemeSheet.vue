@@ -139,6 +139,7 @@ function onDelete() {
 <template>
   <van-action-sheet
     :show="show"
+    class="media-sheet"
     :title="isEditMode ? '编辑自定义主题' : '新建自定义主题'"
     teleport="body"
     @update:show="emit('update:show', $event)"
@@ -222,6 +223,7 @@ function onDelete() {
     v-model:show="pickerPopupShow"
     close-on-popstate
     position="bottom"
+    class="media-sheet"
     round
     teleport="body"
     :style="{ paddingBottom: 'env(safe-area-inset-bottom)' }"

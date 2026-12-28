@@ -6,7 +6,10 @@ import type {
 import type { ComicSource } from '@/types';
 import { MComicCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
-import { ref, watch } from 'vue';
+import { reactive, ref, watch } from 'vue';
+import ContentState from '@/components/ContentState.vue';
+import MediaGrid from '@/components/grid/MediaGrid.vue';
+import MediaSkeleton from '@/components/grid/MediaSkeleton.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
 import { useDisplayStore } from '@/store';
 
@@ -24,7 +27,7 @@ const displayStore = useDisplayStore();
 const { paginationPosition } = storeToRefs(displayStore);
 
 const active = ref(0);
-const loadingMap = new Set<number>();
+const loadingMap = reactive(new Set<number>());
 async function load(i: number | string) {
   if (!props.source.list || !Array.isArray(props.source.list))
     return;
@@ -33,7 +36,7 @@ async function load(i: number | string) {
     return;
 
   const t = props.source.list[index];
-  if (t.list && t.list.length)
+  if (!t || t.list?.length)
     return;
   if (loadingMap.has(index))
     return;
@@ -109,15 +112,16 @@ watch(
           :to-page="(page: number) => changePage(index, page)"
         />
       </van-row>
-      <van-loading v-if="!item.list.length" class="p-2" size="24px" />
-      <div v-else class="flex flex-col">
+      <MediaSkeleton v-if="loadingMap.has(index) && !item.list?.length" label="正在加载分类" />
+      <ContentState v-else-if="!item.list?.length" title="暂无内容" action="重新加载" @action="load(index)" />
+      <MediaGrid v-else kind="list">
         <MComicCard
           v-for="(comic, comicIndex) in item.list"
           :key="source.item.id + comicIndex.toString() + comic.id"
           :comic="comic"
           :click="toDetail"
         />
-      </div>
+      </MediaGrid>
       <van-row
         v-if="
           (paginationPosition === 'bottom' || paginationPosition === 'both')
@@ -151,15 +155,15 @@ watch(
         :to-page="(page: number) => changePage(0, page)"
       />
     </van-row>
-    <van-loading v-if="!source.list.list.length" class="p-2" size="24px" />
-    <div v-else class="flex flex-col">
-      <template
+    <ContentState v-if="!source.list.list.length" title="暂无内容" action="重新加载" @action="changePage(0, 1)" />
+    <MediaGrid v-else kind="list">
+      <MComicCard
         v-for="(comic, comicIndex) in source.list.list"
         :key="source.item.id + comicIndex.toString() + comic.id"
-      >
-        <MComicCard :comic="comic" :click="toDetail" />
-      </template>
-    </div>
+        :comic="comic"
+        :click="toDetail"
+      />
+    </MediaGrid>
     <van-row
       v-if="
         (paginationPosition === 'bottom' || paginationPosition === 'both')

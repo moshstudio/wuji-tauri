@@ -1,7 +1,12 @@
 import type { SyncTombstone } from './types';
+import { discardEmptyDefault } from './defaultShelf';
 import { SyncTypes } from './types';
 
 export type ShelfItemKey = 'books' | 'comics' | 'videos';
+
+function mediaId(item: any) {
+  return item?.sourceId && item.id ? JSON.stringify([item.sourceId, item.id]) : item?.id;
+}
 
 function getShelfItemId(item: any, itemKey: ShelfItemKey): string | undefined {
   if (itemKey === 'books')
@@ -56,24 +61,21 @@ export function mergeShelfData(
 
   serverData.forEach((serverShelf: any) => {
     const localShelf = mergedMap.get(serverShelf.id);
-    if (localShelf) {
-      const itemsMap = new Map();
-      localShelf[itemKey]?.forEach((item: any) => {
-        const id = getShelfItemId(item, itemKey);
-        if (id)
-          itemsMap.set(id, item);
-      });
-      serverShelf[itemKey]?.forEach((item: any) => {
-        const id = getShelfItemId(item, itemKey);
-        if (id)
-          itemsMap.set(id, item);
-      });
-      serverShelf[itemKey] = Array.from(itemsMap.values());
+    if (!localShelf) {
+      mergedMap.set(serverShelf.id, serverShelf);
+      return;
     }
-    mergedMap.set(serverShelf.id, serverShelf);
+    // 按最近操作时间保留进度，用户可能主动回读了较早的章节。
+    const items = mergeShelfItemsLww(
+      serverShelf[itemKey] || [],
+      localShelf[itemKey] || [],
+      itemKey,
+      true,
+    );
+    mergedMap.set(serverShelf.id, { ...serverShelf, [itemKey]: items });
   });
 
-  return Array.from(mergedMap.values());
+  return discardEmptyDefault(Array.from(mergedMap.values()), itemKey);
 }
 
 export function mergePhotoShelfData(localData: any[], serverData: any[]) {
@@ -88,17 +90,18 @@ export function mergePhotoShelfData(localData: any[], serverData: any[]) {
     if (localShelf) {
       const photosMap = new Map();
       localShelf.photos?.forEach((photo: any) => {
-        photosMap.set(photo.id, photo);
+        photosMap.set(mediaId(photo), photo);
       });
       serverShelf.photos?.forEach((photo: any) => {
-        photosMap.set(photo.id, photo);
+        photosMap.set(mediaId(photo), photo);
       });
-      serverShelf.photos = Array.from(photosMap.values());
+      mergedMap.set(serverShelf.id, { ...serverShelf, photos: Array.from(photosMap.values()) });
+      return;
     }
     mergedMap.set(serverShelf.id, serverShelf);
   });
 
-  return Array.from(mergedMap.values());
+  return discardEmptyDefault(Array.from(mergedMap.values()), 'photos');
 }
 
 export function mergeSongShelfData(localData: any, serverData: any) {
@@ -107,10 +110,10 @@ export function mergeSongShelfData(localData: any, serverData: any) {
       return serverShelf || localShelf;
     const songsMap = new Map();
     localShelf.playlist?.list?.list?.forEach((song: any) => {
-      songsMap.set(song.id, song);
+      songsMap.set(mediaId(song), song);
     });
     serverShelf.playlist?.list?.list?.forEach((song: any) => {
-      songsMap.set(song.id, song);
+      songsMap.set(mediaId(song), song);
     });
     if (serverShelf.playlist?.list) {
       serverShelf.playlist.list.list = Array.from(songsMap.values());
@@ -120,24 +123,24 @@ export function mergeSongShelfData(localData: any, serverData: any) {
 
   const createShelfMap = new Map();
   localData.songCreateShelf?.forEach((shelf: any) => {
-    createShelfMap.set(shelf.playlist.id, shelf);
+    createShelfMap.set(mediaId(shelf.playlist), shelf);
   });
   serverData.songCreateShelf?.forEach((serverShelf: any) => {
-    const localShelf = createShelfMap.get(serverShelf.playlist.id);
+    const localShelf = createShelfMap.get(mediaId(serverShelf.playlist));
     createShelfMap.set(
-      serverShelf.playlist.id,
+      mediaId(serverShelf.playlist),
       mergeSongList(localShelf, serverShelf),
     );
   });
 
   const playlistShelfMap = new Map();
   localData.songPlaylistShelf?.forEach((shelf: any) => {
-    playlistShelfMap.set(shelf.playlist.id, shelf);
+    playlistShelfMap.set(mediaId(shelf.playlist), shelf);
   });
   serverData.songPlaylistShelf?.forEach((serverShelf: any) => {
-    const localShelf = playlistShelfMap.get(serverShelf.playlist.id);
+    const localShelf = playlistShelfMap.get(mediaId(serverShelf.playlist));
     playlistShelfMap.set(
-      serverShelf.playlist.id,
+      mediaId(serverShelf.playlist),
       mergeSongList(localShelf, serverShelf),
     );
   });
@@ -194,8 +197,7 @@ function mergeShelfItemsLww(
   preferLocalWithoutTime: boolean,
 ) {
   const map = new Map<string, any>();
-  const getId = (item: any) =>
-    itemKey === 'photos' ? item.id : getShelfItemId(item, itemKey as ShelfItemKey);
+  const getId = (item: any) => mediaId(itemKey === 'photos' ? item : item[itemKey.slice(0, -1)]);
 
   serverItems.forEach((item) => {
     const id = getId(item);
@@ -308,7 +310,7 @@ export function mergeForAutoUpload(
           ),
         });
       });
-      return applyShelfTombstones(Array.from(map.values()), itemKey, typeTombs);
+      return discardEmptyDefault(applyShelfTombstones(Array.from(map.values()), itemKey, typeTombs), itemKey);
     }
     case SyncTypes.PhotoShelf: {
       const map = new Map<string, any>();
@@ -330,7 +332,7 @@ export function mergeForAutoUpload(
           ),
         });
       });
-      return applyShelfTombstones(Array.from(map.values()), 'photos', typeTombs);
+      return discardEmptyDefault(applyShelfTombstones(Array.from(map.values()), 'photos', typeTombs), 'photos');
     }
     case SyncTypes.SongShelf: {
       const deletedPlaylists = new Set(
@@ -346,9 +348,9 @@ export function mergeForAutoUpload(
 
       const mergePlaylists = (serverList: any[] = [], localList: any[] = []) => {
         const map = new Map<string, any>();
-        serverList.forEach(s => map.set(s.playlist?.id, s));
+        serverList.forEach(s => map.set(mediaId(s.playlist), s));
         localList.forEach((local) => {
-          const id = local.playlist?.id;
+          const id = mediaId(local.playlist);
           if (!id)
             return;
           const server = map.get(id);
@@ -358,13 +360,13 @@ export function mergeForAutoUpload(
           }
           const songsMap = new Map();
           server.playlist?.list?.list?.forEach((song: any) =>
-            songsMap.set(song.id, song),
+            songsMap.set(mediaId(song), song),
           );
           local.playlist?.list?.list?.forEach((song: any) =>
-            songsMap.set(song.id, song),
+            songsMap.set(mediaId(song), song),
           );
           const list = Array.from(songsMap.values()).filter(
-            song => !deletedSongs.has(`${id}:${song.id}`),
+            song => !deletedSongs.has(`${local.playlist.id}:${song.id}`),
           );
           map.set(id, {
             ...server,
@@ -392,10 +394,10 @@ export function mergeForAutoUpload(
         const id = localLike.playlist?.id || serverLike.playlist?.id;
         const songsMap = new Map();
         serverLike.playlist?.list?.list?.forEach((song: any) =>
-          songsMap.set(song.id, song),
+          songsMap.set(mediaId(song), song),
         );
         localLike.playlist?.list?.list?.forEach((song: any) =>
-          songsMap.set(song.id, song),
+          songsMap.set(mediaId(song), song),
         );
         const list = Array.from(songsMap.values()).filter(
           song => !id || !deletedSongs.has(`${id}:${song.id}`),

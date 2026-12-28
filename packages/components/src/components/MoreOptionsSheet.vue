@@ -19,6 +19,7 @@ const show = defineModel<boolean>();
 <template>
   <van-action-sheet
     v-model:show="show"
+    class="media-sheet"
     :actions="actions"
     cancel-text="取消"
     :title="title"

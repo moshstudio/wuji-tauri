@@ -1,5 +1,5 @@
 import type { SyncStorage } from './session';
-import type { CloudSyncOp, SyncOpName, SyncTypes } from './types';
+import type { CloudSyncOp, SyncOpName, SyncPatchConflict, SyncTypes } from './types';
 import { entityTsKey, nextLogicalTime, resetEntityTs } from './clock';
 import {
   migrateLegacySyncKeys,
@@ -8,6 +8,48 @@ import {
 } from './session';
 import { mergeSubscribeSyncPayload } from './subscribeMerge';
 import { isStructureOp, syncOpKey } from './types';
+
+// 响应必须覆盖整批请求。丢失或截断的确认由原操作 ID 安全重试。
+export function resolvePatchReceipt(
+  ops: CloudSyncOp[],
+  result: {
+    applied?: number;
+    skipped?: number;
+    appliedMutationIds?: string[];
+    conflicts?: SyncPatchConflict[];
+  },
+) {
+  const { applied, skipped, appliedMutationIds, conflicts = [] } = result;
+  if (!Array.isArray(conflicts) || skipped !== conflicts.length || applied !== ops.length - skipped)
+    return;
+
+  const ids = new Set<string>();
+  const byKey = new Map<string, string>();
+  for (const op of ops) {
+    if (!op.clientMutationId || ids.has(op.clientMutationId))
+      return;
+    ids.add(op.clientMutationId);
+    byKey.set(syncOpKey(op), op.clientMutationId);
+  }
+  const remaining = new Set(ids);
+  for (const c of conflicts) {
+    if (!c || (!c.deleted && (!c.payload || typeof c.payload !== 'object')))
+      return;
+    const id = byKey.get(syncOpKey(c));
+    if (!id || (c.mutationId != null && c.mutationId !== id) || !remaining.delete(id))
+      return;
+  }
+  // 兼容只返回计数和冲突信息的旧服务。显式确认必须与其余操作逐一对应。
+  if (appliedMutationIds !== undefined) {
+    if (!Array.isArray(appliedMutationIds) || appliedMutationIds.length !== remaining.size)
+      return;
+    for (const id of appliedMutationIds) {
+      if (!remaining.delete(id))
+        return;
+    }
+  }
+  return { ids, conflicts };
+}
 
 export interface PendingQueueDeps {
   storage: SyncStorage;
@@ -58,10 +100,18 @@ export function createPendingQueue(deps: PendingQueueDeps) {
       syncSessionKeys(userId).pending,
       [],
     );
+    let assignedId = false;
     for (const op of Array.isArray(raw) ? raw : []) {
-      if (op?.type && op?.op && op?.entityId)
-        pendingOps.set(syncOpKey(op), op);
+      if (!op?.type || !op.op || !op.entityId)
+        continue;
+      if (!op.clientMutationId) {
+        op.clientMutationId = deps.randomId();
+        assignedId = true;
+      }
+      pendingOps.set(syncOpKey(op), op);
     }
+    if (assignedId)
+      persistPendingOps();
   }
 
   function bindUser(userId: string | undefined) {
@@ -101,6 +151,32 @@ export function createPendingQueue(deps: PendingQueueDeps) {
     return keys;
   }
 
+  // 只合并同一同步调用栈内的批量操作，单条变更仍然立即持久化。
+  let batchDepth = 0;
+  let pendingWrite = false;
+
+  function notifyChange() {
+    if (batchDepth) {
+      pendingWrite = true;
+      return;
+    }
+    pendingWrite = false;
+    persistPendingOps();
+    deps.onDirty?.();
+  }
+
+  function batchEnqueue(fn: () => void) {
+    batchDepth++;
+    try {
+      fn();
+    }
+    finally {
+      batchDepth--;
+      if (!batchDepth && pendingWrite)
+        notifyChange();
+    }
+  }
+
   function enqueueOp(op: CloudSyncOp) {
     if (switching)
       return;
@@ -135,8 +211,7 @@ export function createPendingQueue(deps: PendingQueueDeps) {
         existingUpsert.clientUpdatedAt = withMutation.clientUpdatedAt;
         existingUpsert.clientMutationId = withMutation.clientMutationId;
         existingUpsert.deviceId = withMutation.deviceId;
-        persistPendingOps();
-        deps.onDirty?.();
+        notifyChange();
         return;
       }
     }
@@ -160,8 +235,7 @@ export function createPendingQueue(deps: PendingQueueDeps) {
     else {
       pendingOps.set(key, withMutation);
     }
-    persistPendingOps();
-    deps.onDirty?.();
+    notifyChange();
   }
 
   function hasPendingOps(): boolean {
@@ -234,6 +308,7 @@ export function createPendingQueue(deps: PendingQueueDeps) {
 
   return {
     bindUser,
+    batchEnqueue,
     enqueueOp,
     hasPendingOps,
     peekPendingOps,

@@ -10,6 +10,7 @@ use tauri_plugin_notification::NotificationExt;
 use tokio::sync::Mutex;
 
 mod commands;
+mod destination;
 pub mod engine;
 pub mod error;
 pub mod task;
@@ -35,7 +36,7 @@ impl DownloadManagerInner {
 
         let shared_client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
-            .timeout(std::time::Duration::from_secs(60))
+            .read_timeout(std::time::Duration::from_secs(60))
             .pool_max_idle_per_host(5)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -112,7 +113,7 @@ impl DownloadManagerInner {
         }
     }
 
-    /// 中止主任务及合集子分片 worker（M3U8 内部分片 spawn 需配合任务状态检查）
+    /// 中止主任务及合集子任务，M3U8 分片跟随所属任务一起取消。
     pub fn stop_task_workers(&mut self, id: &str) {
         if let Some(handle) = self.active_workers.remove(id) {
             handle.abort();

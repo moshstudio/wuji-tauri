@@ -1,25 +1,24 @@
 <script setup lang="ts">
 import type { PhotoSource } from '@/types';
-import { onMountedOrActivated } from '@vant/use';
 import { debounce } from 'lodash';
 import { storeToRefs } from 'pinia';
 import { showLoadingToast } from 'vant';
 import { ref } from 'vue';
 import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
+import { useSourceSearch } from '@/hooks/useSourceSearch';
 import AppPhotoList from '@/layouts/app/photo/PhotoList.vue';
 import DesktopPhotoList from '@/layouts/desktop/photo/PhotoList.vue';
-import { useDisplayStore, useStore, useSubscribeSourceStore } from '@/store';
-import { createCancellableFunction } from '@/utils/cancelableFunction';
+import { useStore, useSubscribeSourceStore } from '@/store';
 import { shouldLoadHomeRecommend } from '@/utils/homeRecommend';
+import { listAction } from '@/utils/sourceListRequest';
 
 const store = useStore();
-const displayStore = useDisplayStore();
 const subscribeStore = useSubscribeSourceStore();
 const { photoSources } = storeToRefs(store);
 
 const searchValue = ref('');
 
-const recommend = createCancellableFunction(
+const recommend = listAction(
   async (signal: AbortSignal, force: boolean = false) => {
     await Promise.all(
       photoSources.value.map(async (source) => {
@@ -27,38 +26,18 @@ const recommend = createCancellableFunction(
           return;
         if (signal.aborted)
           return;
-        await store.photoRecommendList(source);
+        await store.photoRecommendList(source, 1, signal);
       }),
     );
   },
 );
 
-// 首次进入本页，或启用源后首次返回时：仅加载尚未尝试过的源（失败过的不自动重试）
-onMountedOrActivated(async () => {
-  await subscribeStore.waitForLoaded(10000, false);
-  void recommend();
-});
-
-const search = createCancellableFunction(async (signal: AbortSignal) => {
-  const keyword = searchValue.value;
-  const t = displayStore.showToast();
-  if (!keyword) {
-    await recommend(true);
-  }
-  else {
-    await Promise.all(
-      photoSources.value.map(async (source) => {
-        if (signal.aborted)
-          return;
-        await store.photoSearchList(source, keyword, 1);
-      }),
-    );
-  }
-  displayStore.closeToast(t);
-});
+const search = useSourceSearch(photoSources, searchValue, recommend, {
+  list: (source, text, signal) => store.photoSearchList(source, text, 1, signal),
+}, () => subscribeStore.waitForLoaded(10000, false));
 
 const pageChange = debounce(
-  createCancellableFunction(
+  listAction(
     async (signal: AbortSignal, source: PhotoSource, pageNo: number) => {
       const toast = showLoadingToast({
         message: '加载中',
@@ -67,10 +46,10 @@ const pageChange = debounce(
         closeOnClickOverlay: false,
       });
       if (!searchValue.value) {
-        await store.photoRecommendList(source, pageNo);
+        await store.photoRecommendList(source, pageNo, signal);
       }
       else {
-        await store.photoSearchList(source, searchValue.value, pageNo);
+        await store.photoSearchList(source, searchValue.value, pageNo, signal);
       }
       toast.close();
     },

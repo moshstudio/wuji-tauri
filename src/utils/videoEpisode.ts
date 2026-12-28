@@ -1,4 +1,4 @@
-import type { VideoEpisode } from '@wuji-tauri/source-extension';
+import type { VideoEpisode, VideoResource } from '@wuji-tauri/source-extension';
 
 export function formatEpisodeTitle(
   item?: { title?: string },
@@ -37,4 +37,20 @@ export function getEpisodeIndex(
     return -1;
   }
   return episodes.findIndex(item => item.id === currentEpisodeId);
+}
+
+// 不按序号猜测同一集。只列出当前线路和候选线路都能唯一匹配的标题。
+export function episodeAlternatives(resources?: VideoResource[], current?: VideoResource, episode?: VideoEpisode) {
+  const title = episode?.title?.trim();
+  if (!title || !current || !resources?.length)
+    return [];
+  const matches = (resource: VideoResource) => resource.episodes?.filter(e => e.title?.trim() === title) || [];
+  if (matches(current).length !== 1)
+    return [];
+  return resources.flatMap((resource) => {
+    if (resource.id === current.id)
+      return [];
+    const items = matches(resource);
+    return items.length === 1 ? [{ resource, episode: items[0] }] : [];
+  });
 }

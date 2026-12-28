@@ -19,16 +19,16 @@ export function findBookSubscribeItem(sourceId: string): {
   return findSubscribeItem(sourceId);
 }
 
-export function findBookItemById(bookId: string) {
+export function findBookItemById(bookId: string, sourceId: string) {
   const shelfStore = useBookShelfStore();
   for (const shelf of shelfStore.bookShelf) {
     for (const item of shelf.books) {
-      if (item.book.id === bookId)
+      if (item.book.id === bookId && item.book.sourceId === sourceId)
         return item.book;
     }
   }
   for (const history of shelfStore.bookHistory) {
-    if (history.book.id === bookId)
+    if (history.book.id === bookId && history.book.sourceId === sourceId)
       return history.book;
   }
   return undefined;
@@ -96,9 +96,9 @@ export function extractChapterNumber(title: string): number | undefined {
     return undefined;
 
   const patterns = [
-    /第\s*([0-9]+)\s*[章节回集话]/,
-    /第\s*([零〇一二两三四五六七八九十百千两]+)\s*[章节回集话]/,
-    /(?:^|[^\d])([0-9]{1,4})(?:\s*[\.、:：]|\s+)/,
+    /第\s*(\d+)\s*[章节回集话]/,
+    /第\s*([零〇一二两三四五六七八九十百千]+)\s*[章节回集话]/,
+    /(?:^|\D)(\d{1,4})(?:\s*[.、:：]|\s+)/,
   ];
 
   for (const pattern of patterns) {
@@ -118,11 +118,12 @@ export function findMatchedChapter(
   current: BookChapter | undefined,
   currentChapterId: string,
   originalChapters?: BookChapter[],
+  sameSource = true,
 ): BookChapter | undefined {
   if (!chapters.length)
     return undefined;
 
-  const byId = chapters.find(chapter => chapter.id === currentChapterId);
+  const byId = sameSource && chapters.find(chapter => chapter.id === currentChapterId);
   if (byId)
     return byId;
 
@@ -204,7 +205,7 @@ export function resolveSwitchChapter(
   current: BookChapter | undefined,
   currentChapterId: string,
   originalChapters?: BookChapter[],
-): { chapter: BookChapter, exact: boolean } | undefined {
+): { chapter: BookChapter; exact: boolean } | undefined {
   if (!chapters.length)
     return undefined;
 
@@ -213,17 +214,17 @@ export function resolveSwitchChapter(
     current,
     currentChapterId,
     originalChapters,
+    false,
   );
   if (matched) {
-    const exact = !!(
-      matched.id === currentChapterId
-      || (current?.title
-        && (matched.title === current.title
-          || normalizeChapterTitle(matched.title)
-            === normalizeChapterTitle(current.title)
-          || (extractChapterNumber(current.title) != null
-            && extractChapterNumber(matched.title)
-              === extractChapterNumber(current.title))))
+    // 章节 ID 只在各自来源内有效。跨源同号、重名时让用户核对进度。
+    const title = normalizeChapterTitle(current?.title || '');
+    const number = extractChapterNumber(title);
+    const exact = !!title && (
+      (normalizeChapterTitle(matched.title) === title
+        && chapters.filter(ch => normalizeChapterTitle(ch.title) === title).length === 1)
+      || (number != null && extractChapterNumber(matched.title) === number
+        && chapters.filter(ch => extractChapterNumber(ch.title) === number).length === 1)
     );
     return { chapter: matched, exact };
   }
@@ -232,9 +233,9 @@ export function resolveSwitchChapter(
   return { chapter: chapters[0], exact: false };
 }
 
-export type EnsureBookSourceResult =
-  | { ok: true, source: BookSource }
-  | { ok: false, action: 'cancelled' | 'switch' | 'unavailable' };
+export type EnsureBookSourceResult
+  = | { ok: true; source: BookSource }
+    | { ok: false; action: 'cancelled' | 'switch' | 'unavailable' };
 
 async function offerSwitchSource(
   message: string,
@@ -306,7 +307,7 @@ export async function ensureBookSource(
   if (offerSwitch) {
     return offerSwitchSource(
       options?.switchMessage
-        ?? (found ? '当前源不可用，是否换源搜索？' : '当前书籍源不存在，是否换源搜索？'),
+      ?? (found ? '当前源不可用，是否换源搜索？' : '当前书籍源不存在，是否换源搜索？'),
     );
   }
 

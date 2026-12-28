@@ -1,3 +1,15 @@
+import type { MarketSource, Source, SubscribeItem } from '@wuji-tauri/source-extension';
+
+// 旧服务在订阅包不存在时会返回 200 和空响应体。
+export async function readMarketSource(response: Response): Promise<MarketSource | undefined> {
+  if (!response.ok)
+    return;
+  const source: MarketSource | null = await response.json().catch(() => null);
+  if (!source?._id || !Array.isArray(source.sourceContents) || !source.sourceContents.length)
+    return;
+  return source;
+}
+
 export function parseServerErrorMessage(payload: unknown): string {
   if (!payload || typeof payload !== 'object')
     return '';
@@ -47,4 +59,39 @@ export function formatSubscribeSourcesUpdateNotify(input: {
     };
   }
   return { type: 'success', message: '更新订阅源成功' };
+}
+
+// 保留原列表顺序和已有推荐结果，新启用的源追加到末尾。相同 ID 以最后一个启用项为准。
+export function reconcileSourceList(current: Source[], items: SubscribeItem[]) {
+  const pending = new Map(items.map(item => [item.id, item]));
+  const next: Source[] = [];
+  const removed: string[] = [];
+  const updated: string[] = [];
+  for (const source of current) {
+    const { id } = source.item;
+    const item = pending.get(id);
+    if (!item) {
+      if (id.includes('test'))
+        next.push(source);
+      else
+        removed.push(id);
+      continue;
+    }
+    pending.delete(id);
+    if (source.item !== item) {
+      if (source.item.code !== item.code || source.item.url !== item.url)
+        updated.push(id);
+      source.item = item;
+    }
+    next.push(source);
+  }
+  for (const item of pending.values())
+    next.push({ item });
+
+  return {
+    sources: removed.length || pending.size ? next : current,
+    removed,
+    updated,
+    added: [...pending.keys()],
+  };
 }

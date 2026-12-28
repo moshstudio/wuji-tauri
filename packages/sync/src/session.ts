@@ -41,7 +41,19 @@ export function createMemoryStorage(initial?: Record<string, string>): SyncStora
   };
 }
 
+// 旧版队列没有账号标记。首次启动时固定归属，避免以后登录的其他账号误领。
+export function claimLegacySync(storage: SyncStorage, userId?: string) {
+  const key = 'cloudSync:legacyOwner';
+  const owner = storage.getItem(key);
+  if (owner !== null)
+    return owner === JSON.stringify(userId ?? null);
+  storage.setItem(key, JSON.stringify(userId ?? null));
+  return true;
+}
+
 export function migrateLegacySyncKeys(storage: SyncStorage, userId: string) {
+  if (!claimLegacySync(storage, userId))
+    return;
   const keys = syncSessionKeys(userId);
   const pending = storage.getItem(LEGACY_PENDING_KEY);
   if (pending && !storage.getItem(keys.pending)) {

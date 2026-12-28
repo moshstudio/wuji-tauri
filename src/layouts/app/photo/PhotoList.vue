@@ -1,21 +1,22 @@
 <script setup lang="ts">
 import type { PhotoSource } from '@/types';
-import { LiquidGlassContainer } from '@tinymomentum/liquid-glass-vue';
-import { MPhotoCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { ref } from 'vue';
-import ResponsiveGrid2 from '@/components/grid/ResponsiveGrid2.vue';
+import AppPullRefresh from '@/components/AppPullRefresh.vue';
+import MediaGrid from '@/components/grid/MediaGrid.vue';
+import PosterCard from '@/components/grid/PosterCard.vue';
 import MHeader from '@/components/header/MHeader.vue';
-import NoEnabledSourceEmpty from '@/components/source/NoEnabledSourceEmpty.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
+import SearchStatus from '@/components/search/SearchStatus.vue';
+import SourceLoading from '@/components/search/SourceLoading.vue';
+import NoEnabledSourceEmpty from '@/components/source/NoEnabledSourceEmpty.vue';
 import { router } from '@/router';
 import { useDisplayStore } from '@/store';
-import { sleep } from '@/utils';
 
 const props = defineProps<{
   photoSources: PhotoSource[];
   recommend: (force?: boolean) => void;
-  search: (keyword: string) => void;
+  search: (keyword: string) => Promise<void>;
   toPage: (source: PhotoSource, pageNo: number) => void;
   openBaseUrl: (item: PhotoSource) => void;
 }>();
@@ -28,16 +29,20 @@ const { paginationPosition } = storeToRefs(displayStore);
 const isRefreshing = ref(false);
 async function onRefresh() {
   isRefreshing.value = true;
-  props.search(searchValue.value);
-  await sleep(1000);
-  isRefreshing.value = false;
+  try {
+    await props.search(searchValue.value);
+  }
+  finally {
+    isRefreshing.value = false;
+  }
 }
 </script>
 
 <template>
-  <div class="relative flex h-full w-full flex-col">
+  <div class="media-page relative flex h-full w-full flex-col">
     <MHeader
       v-model:value="searchValue"
+      title="图片"
       @search="() => props.search(searchValue)"
       @show-shelf="
         () => {
@@ -45,89 +50,72 @@ async function onRefresh() {
         }
       "
     />
-    <div
-      v-remember-scroll
+    <SearchStatus />
+    <AppPullRefresh
+      v-model="isRefreshing"
+      v-remember-scroll data-source-scroll
+      :head-height="100"
       class="photo-main-container main flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden h-full w-full"
+      @refresh="onRefresh"
     >
-      <van-pull-refresh
-        v-model="isRefreshing"
-        :head-height="100"
-        @refresh="onRefresh"
-      >
-        <van-collapse v-model="displayStore.photoCollapse">
-          <NoEnabledSourceEmpty v-if="!photoSources.length" type="photo" />
-          <div v-for="(item, index) in photoSources" :key="item.item.id">
-            <van-collapse-item
-              v-if="!!item.list?.list.length"
-              v-show="item.list"
-              :name="index + item.item.id"
-              :title="item.item.name"
-            >
-              <div
-                v-if="
-                  (paginationPosition === 'top'
-                    || paginationPosition === 'both')
-                    && item.list
-                    && item.list.totalPage
-                "
-                class="flex flex-nowrap px-2"
-              >
-                <MPagination
-                  :page-no="item.list.page"
-                  :page-count="item.list.totalPage"
-                  :to-page="(page) => toPage(item, page)"
-                />
-              </div>
-              <ResponsiveGrid2 min-width="80" max-width="100">
-                <template
-                  v-for="photo in item.list?.list"
-                  :key="item.item.id + photo.id"
-                >
-                  <MPhotoCard
-                    :item="photo"
-                    @click="
-                      (item) => {
-                        router.push({
-                          name: 'PhotoDetail',
-                          params: { id: item.id, sourceId: item.sourceId },
-                        });
-                      }
-                    "
-                  />
-                </template>
-              </ResponsiveGrid2>
-              <div
-                v-if="
-                  (paginationPosition === 'bottom'
-                    || paginationPosition === 'both')
-                    && item.list
-                    && item.list.totalPage
-                "
-                class="flex flex-nowrap px-2"
-              >
-                <MPagination
-                  :page-no="item.list.page"
-                  :page-count="item.list.totalPage"
-                  :to-page="(page) => toPage(item, page)"
-                />
-              </div>
-            </van-collapse-item>
-          </div>
-        </van-collapse>
-        <van-back-top bottom="60" right="10">
-          <LiquidGlassContainer
-            :width="40"
-            :height="40"
-            :border-radius="20"
-            glass-tint-color="#000000"
-            :glass-tint-opacity="20"
-            :frost-blur-radius="1"
+      <van-collapse v-model="displayStore.photoCollapse" class="source-sections" :border="false">
+        <SourceLoading kind="photo" />
+        <NoEnabledSourceEmpty v-if="!photoSources.length" type="photo" />
+        <div v-for="(item, index) in photoSources" :key="item.item.id">
+          <van-collapse-item
+            v-if="!!item.list?.list.length"
+            v-show="item.list"
+            :name="index + item.item.id"
+            :title="item.item.name"
           >
-            <van-icon name="arrow-up" />
-          </LiquidGlassContainer>
-        </van-back-top>
-      </van-pull-refresh>
-    </div>
+            <div
+              v-if="
+                (paginationPosition === 'top'
+                  || paginationPosition === 'both')
+                  && item.list
+                  && item.list.totalPage
+              "
+              class="flex flex-nowrap px-2"
+            >
+              <MPagination
+                :page-no="item.list.page"
+                :page-count="item.list.totalPage"
+                :to-page="(page) => toPage(item, page)"
+              />
+            </div>
+            <MediaGrid kind="photo">
+              <template
+                v-for="photo in item.list?.list"
+                :key="item.item.id + photo.id"
+              >
+                <PosterCard
+                  kind="photo"
+                  :item="photo" @click="router.push({ name: 'PhotoDetail', params: { id: photo.id, sourceId: photo.sourceId } })"
+                />
+              </template>
+            </MediaGrid>
+            <div
+              v-if="
+                (paginationPosition === 'bottom'
+                  || paginationPosition === 'both')
+                  && item.list
+                  && item.list.totalPage
+              "
+              class="flex flex-nowrap px-2"
+            >
+              <MPagination
+                :page-no="item.list.page"
+                :page-count="item.list.totalPage"
+                :to-page="(page) => toPage(item, page)"
+              />
+            </div>
+          </van-collapse-item>
+        </div>
+      </van-collapse>
+      <van-back-top bottom="60" right="10">
+        <van-icon name="arrow-up" aria-label="返回顶部" />
+      </van-back-top>
+    </AppPullRefresh>
   </div>
 </template>
 

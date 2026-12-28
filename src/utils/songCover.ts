@@ -1,9 +1,5 @@
 import type { SongInfo } from '@wuji-tauri/source-extension';
 import { joinSongArtists } from '@wuji-tauri/components';
-import {
-  search as neteaseSearch,
-  songDetail as neteaseSongDetail,
-} from './neteaseMusic';
 
 export async function getSongCover(song: SongInfo): Promise<SongInfo> {
   if (!song.name)
@@ -11,6 +7,7 @@ export async function getSongCover(song: SongInfo): Promise<SongInfo> {
   const songName = song.name;
   const singerName = joinSongArtists(song.artists);
 
+  const { search: neteaseSearch, songDetail: neteaseSongDetail } = await import('./neteaseMusic');
   const res = await neteaseSearch(songName);
   const t = await res.text();
   const songs: { id: number; name: string; artists: string }[] = JSON.parse(

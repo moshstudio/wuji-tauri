@@ -5,7 +5,6 @@ import type {
   MarketSourcePermission,
 } from '@wuji-tauri/source-extension';
 import type { FormInstance } from 'vant';
-import { Icon } from '@iconify/vue';
 import {
   MarketSourceContentCard,
   MoreOptionsSheet,
@@ -113,23 +112,18 @@ async function save() {
 </script>
 
 <template>
-  <div class="relative flex h-full w-full flex-col">
+  <div class="media-page relative flex h-full w-full flex-col">
     <MNavBar :title="source?.name">
       <template #right>
-        <div
-          v-if="isModified"
-          class="p-2 text-[var(--van-nav-bar-text-color)]"
-          @click="save"
-        >
+        <button v-if="isModified" class="media-action" @click="save">
           保存
-        </div>
+        </button>
       </template>
     </MNavBar>
     <div
-      class="flex w-full flex-grow flex-col overflow-y-auto bg-[--van-background-1] p-2"
+      class="flex w-full flex-grow flex-col overflow-y-auto gap-[--media-space] px-[--media-gutter] py-[--media-space]"
     >
-      <div class="flex w-full items-center justify-start gap-2" />
-      <van-form ref="formRef" class="p-4">
+      <van-form ref="formRef" class="mx-auto w-full max-w-3xl shrink-0 border-b border-[--van-border-color] [--van-cell-horizontal-padding:0]">
         <van-field
           v-model="formData.name"
           name="name"
@@ -152,7 +146,7 @@ async function save() {
           @click="() => (showPublicMoreOptions = true)"
         />
       </van-form>
-      <van-list v-if="source" class="p-2">
+      <van-list v-if="source" class="mx-auto w-full max-w-3xl">
         <MarketSourceContentCard
           v-for="sourceContent in source.sourceContents"
           :key="sourceContent._id"
@@ -161,19 +155,13 @@ async function save() {
           :on-click="() => clickSourceContent(source!, sourceContent)"
         >
           <template #right>
-            <div class="flex items-center gap-3">
-              <div
-                class="van-haptics-feedback rounded bg-green-500 p-1 text-white"
-                @click.stop="() => clickSourceContent(source!, sourceContent)"
-              >
-                <Icon icon="uil:edit" width="16" height="16" />
-              </div>
-              <div
-                class="van-haptics-feedback rounded bg-red-500 p-1 text-white"
-                @click.stop="() => deleteSourceContent(source!, sourceContent)"
-              >
-                <Icon icon="mdi:delete-outline" width="16" height="16" />
-              </div>
+            <div class="flex items-center gap-2">
+              <button class="media-tool" aria-label="编辑" @click.stop="clickSourceContent(source!, sourceContent)">
+                <van-icon name="edit" size="18" />
+              </button>
+              <button class="media-tool remove" aria-label="删除" @click.stop="deleteSourceContent(source!, sourceContent)">
+                <van-icon name="delete-o" size="18" />
+              </button>
             </div>
           </template>
         </MarketSourceContentCard>

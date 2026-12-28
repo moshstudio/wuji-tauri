@@ -5,13 +5,15 @@ import {
   clockFromOp,
   incomingWinsPull,
 } from './clock';
+import { missingShelfMeta } from './defaultShelf';
+import { applyPendingHistoryOps, isHistorySyncType } from './historyMerge';
+import { mergeLikes } from './likes';
 import {
   applySubscribeDelete,
   applySubscribeUpsert,
   dropSubscribeTomb,
   upsertSubscribeTomb,
 } from './subscribeMerge';
-import { applyPendingHistoryOps, isHistorySyncType } from './historyMerge';
 import { SyncTypes } from './types';
 
 function getItemId(item: any, itemKey: string): string | undefined {
@@ -92,9 +94,7 @@ function applyPendingShelfOp(
     let shelf = shelves.find(s => s.id === parentId);
     if (!shelf) {
       shelf = {
-        id: parentId || 'default',
-        name: '默认',
-        createTime: op.clientUpdatedAt,
+        ...missingShelfMeta(itemKey, parentId, op.clientUpdatedAt),
         [itemKey]: [],
       };
       shelves.push(shelf);
@@ -119,7 +119,7 @@ function applyPendingShelfOp(
 function applyPendingSongOp(data: any, op: CloudSyncOp): any {
   if (op.op === 'upsertSongLike') {
     if (op.payload)
-      data.songLikeShelf = op.payload;
+      data.songLikeShelf = mergeLikes(data.songLikeShelf, op.payload, op.clientUpdatedAt, op.entityId);
     return data;
   }
   if (op.op === 'removeSongPlaylist') {

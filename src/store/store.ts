@@ -1,7 +1,8 @@
 import type { HotItem } from '@wuji-tauri/hot-api';
 import { defineStore, storeToRefs } from 'pinia';
-import { showLoadingToast, showSuccessToast } from 'vant';
+import { showFailToast, showLoadingToast, showSuccessToast } from 'vant';
 import { ref } from 'vue';
+import { clearAccountData } from './accountData';
 import { useBookChapterStore } from './bookChaptersStore';
 import { useBookShelfStore } from './bookShelfStore';
 import { useBookStore } from './bookStore';
@@ -26,19 +27,19 @@ export const useStore = defineStore('store', () => {
 
   const kvStorage = createKVStore();
   const bookChapterStore = useBookChapterStore();
-  const bookShelfStore = useBookShelfStore();
+  useBookShelfStore();
   const bookStore = useBookStore();
-  const comicShelfStore = useComicShelfStore();
+  useComicShelfStore();
   const comicStore = useComicStore();
-  const photoShelfStore = usePhotoShelfStore();
+  usePhotoShelfStore();
   const photoStore = usePhotoStore();
   const serverStore = useServerStore();
   const songCacheStore = useSongCacheStore();
-  const songShelfStore = useSongShelfStore();
+  useSongShelfStore();
   const songStore = useSongStore();
   const subscribeSourceStore = useSubscribeSourceStore();
-  const ttsStore = useTTSStore();
-  const videoShelfStore = useVideoShelfStore();
+  useTTSStore(); // 在根组件挂载时注册媒体会话事件
+  useVideoShelfStore();
   const videoStore = useVideoStore();
   const extensionStore = useExtensionStore();
 
@@ -49,25 +50,10 @@ export const useStore = defineStore('store', () => {
   const { videoSources } = storeToRefs(videoStore);
   const { subscribeSources } = storeToRefs(subscribeSourceStore);
 
-  const clearData = async () => {
-    const loading = showLoadingToast({
-      message: '清空中',
-      duration: 0,
-      closeOnClick: true,
-      closeOnClickOverlay: false,
-    });
-    // 清空订阅源
-    await subscribeSourceStore.clearSubscribeSources();
-    subscribeSourceStore.loadSubscribeSources();
-
-    await photoShelfStore.clear(); // 清空图片收藏
-    await songShelfStore.clear(); // 清空音乐收藏
-    await bookShelfStore.clear(); // 清空书架
-    await comicShelfStore.clear(); // 清空漫画收藏
-    await videoShelfStore.clear(); // 清空视频收藏
-
-    // 清空serverStore
+  const resetLocalData = async () => {
     await serverStore.clear();
+    await clearAccountData();
+    subscribeSourceStore.loadSubscribeSources();
 
     // 清空create source
     const createSourceStore = useSourceCreateStore();
@@ -81,21 +67,26 @@ export const useStore = defineStore('store', () => {
     localStorage.clear();
     // 清空页面显示内容
     await kvStorage.storage.clear();
-    loading.close();
-    showSuccessToast('数据已清空');
+    await kvStorage.storage.flush();
   };
 
-  const clearCache = async () => {
-    const toast = showLoadingToast({
-      message: '请稍候',
-      duration: 0,
-      closeOnClick: true,
-      closeOnClickOverlay: false,
-    });
-    await songCacheStore.clear();
-    await bookChapterStore.clear();
-    toast.close();
-    showSuccessToast('缓存已清空');
+  const clearData = async () => {
+    const loading = showLoadingToast({ message: '清空中', duration: 0, forbidClick: true });
+    try {
+      await resetLocalData();
+      loading.close();
+      showSuccessToast('本地数据已清空');
+    }
+    catch {
+      loading.close();
+      showFailToast('部分数据未能清空，请重试');
+    }
+  };
+
+  const clearCache = async (selected: ('music' | 'chapters')[] = ['music', 'chapters']) => {
+    const results = await Promise.allSettled(selected.map(category =>
+      category === 'music' ? songCacheStore.clear() : bookChapterStore.clear()));
+    return selected.filter((_, i) => results[i].status === 'rejected');
   };
 
   return {

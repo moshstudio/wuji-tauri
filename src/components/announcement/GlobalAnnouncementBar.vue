@@ -14,10 +14,10 @@ const showAnnouncementDialog = ref(false);
 
 const VARIANT_COLORS: Record<AnnouncementVariant, string | undefined> = {
   [AnnouncementVariant.Default]: undefined,
-  [AnnouncementVariant.Primary]: '#1989fa',
-  [AnnouncementVariant.Success]: '#07c160',
-  [AnnouncementVariant.Warning]: '#ed6a0c',
-  [AnnouncementVariant.Promo]: '#7232dd',
+  [AnnouncementVariant.Primary]: 'var(--van-primary-color)',
+  [AnnouncementVariant.Success]: 'var(--van-success-color)',
+  [AnnouncementVariant.Warning]: 'var(--van-warning-color)',
+  [AnnouncementVariant.Promo]: 'var(--media-song)',
 };
 
 const announcement = computed(() => currentAnnouncement.value);

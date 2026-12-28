@@ -18,57 +18,35 @@ const permissionStyle = computed(() => {
 
 <template>
   <div
-    class="active-bg-scale flex flex-col gap-1 rounded-lg bg-[var(--van-background)] p-3"
+    class="active-bg-scale flex min-w-0 flex-col gap-2 border-b border-[--van-border-color] py-3"
     @click="() => click(source)"
   >
     <div class="flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2 overflow-hidden">
-        <div
-          class="line-clamp-2 text-base font-bold text-[var(--van-text-color)]"
-        >
+      <div class="min-w-0">
+        <div class="media-item-title truncate" :title="source.name">
           {{ source.name }}
         </div>
-        <div class="text-xs text-gray-400">
-          v{{ source.version }}
+        <div class="media-count mt-1 truncate">
+          v{{ source.version }} · {{ source.sourceContents?.length || 0 }} 个源
         </div>
       </div>
-      <van-button
-        size="mini"
-        icon="arrow-down"
-        plain
-        @click.stop="
-          () => {
-            showMoreOptions(source);
-          }
-        "
-      />
+      <button type="button" class="media-action" :aria-label="`管理 ${source.name}`" @click.stop="showMoreOptions(source)">
+        <van-icon name="ellipsis" size="20" />
+      </button>
     </div>
-    <div class="text-xs text-[var(--van-text-color)]">
-      共 {{ source.sourceContents?.length || 0 }} 个源
-    </div>
-    <van-divider :vertical="false" />
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
       <van-tag
-        size="medium"
         type="success"
         :plain="source.isPublic ? false : true"
       >
         {{ source.isPublic ? '公开' : '私有' }}
       </van-tag>
-      <van-tag v-if="source.isBanned" size="medium" type="danger">
+      <van-tag v-if="source.isBanned" type="danger">
         封禁
       </van-tag>
-    </div>
-    <div class="flex items-center gap-2">
-      <van-tag size="medium" v-bind="permissionStyle">
+      <van-tag v-if="permissionText(source)" v-bind="permissionStyle">
         {{ permissionText(source) }}
       </van-tag>
     </div>
   </div>
 </template>
-
-<style scoped lang="less">
-:deep(.van-divider) {
-  margin: 4px 0px;
-}
-</style>

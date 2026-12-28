@@ -17,6 +17,7 @@ import MPlaylistShelfCard from './components/cards/song/MPlaylistShelfCard.vue';
 import MSongCard from './components/cards/song/MSongCard.vue';
 import MSongShelfCard from './components/cards/song/MSongShelfCard.vue';
 import SongSelectShelfSheet from './components/cards/song/SongSelectShelfSheet.vue';
+import SongTitle from './components/cards/song/SongTitle.vue';
 
 import SongToFavoriteButton from './components/cards/song/SongToFavoriteButton.vue';
 import WPlaylistCard from './components/cards/song/WPlaylistCard.vue';
@@ -65,6 +66,7 @@ export {
   MyMarketSourceCard,
   PlayPauseButton,
   SongSelectShelfSheet,
+  SongTitle,
   SongToFavoriteButton,
   SubscribeSourceCard,
   WBookCard,

@@ -12,7 +12,9 @@ export interface TtsPlayRequest {
   /** 从该秒起播；缺省或 0 表示从头 */
   seekSec?: number;
   onEnded?: () => void;
-  onTimeUpdate?: (currentTime: number) => void;
+  onError?: () => void;
+  /** 返回下一词的音频时间，缺少时间轴时使用原生 timeupdate。 */
+  onTimeUpdate?: (currentTime: number) => number | undefined;
 }
 
 function createElement(): HTMLAudioElement {
@@ -54,6 +56,7 @@ export function createTtsAudioEngine() {
   let generation = 0;
   let activeUrl: string | null = null;
   let pendingUrl: string | null = null;
+  let wordTimer: number | undefined;
 
   const current = () => slots[active];
   const standby = () => slots[1 - active];
@@ -84,6 +87,7 @@ export function createTtsAudioEngine() {
   }
 
   function play(req: TtsPlayRequest) {
+    window.clearTimeout(wordTimer);
     generation += 1;
     const gen = generation;
     const incoming = pickIncoming();
@@ -93,16 +97,31 @@ export function createTtsAudioEngine() {
     revoke(pendingUrl);
     pendingUrl = URL.createObjectURL(req.blob);
 
-    incoming.ontimeupdate = () => {
-      if (gen !== generation)
+    const syncWord = () => {
+      if (gen !== generation || incoming.ended)
         return;
-      req.onTimeUpdate?.(incoming.currentTime);
+      window.clearTimeout(wordTimer);
+      const now = incoming.currentTime;
+      const next = req.onTimeUpdate?.(now);
+      if (next !== undefined && next > now && !incoming.paused && !document.hidden)
+        wordTimer = window.setTimeout(syncWord, Math.max(32, (next - now) * 1000));
     };
+    incoming.onplaying = syncWord;
+    incoming.ontimeupdate = syncWord;
     incoming.onended = () => {
       if (gen !== generation)
         return;
+      window.clearTimeout(wordTimer);
       req.onEnded?.();
     };
+
+    const fail = () => {
+      if (gen !== generation)
+        return;
+      stop();
+      req.onError?.();
+    };
+    incoming.onerror = fail;
 
     const tryPlay = (attempt = 0) => {
       if (gen !== generation)
@@ -112,8 +131,12 @@ export function createTtsAudioEngine() {
           return;
         promote(incoming);
       }).catch(() => {
-        if (gen !== generation || attempt >= 5)
+        if (gen !== generation)
           return;
+        if (attempt >= 5) {
+          fail();
+          return;
+        }
         window.setTimeout(() => tryPlay(attempt + 1), 200 * (attempt + 1));
       });
     };
@@ -138,7 +161,7 @@ export function createTtsAudioEngine() {
   /** 同一段内跳转。目标与当前相差很小则不动，避免无意义 seek 造成卡顿 */
   function seek(sec: number): boolean {
     const el = current();
-    if (!el.src || el.ended)
+    if (pendingUrl || !el.src || el.ended)
       return false;
     if (Math.abs(el.currentTime - sec) < 0.15)
       return true;
@@ -149,6 +172,7 @@ export function createTtsAudioEngine() {
   }
 
   function pause() {
+    window.clearTimeout(wordTimer);
     const el = current();
     if (!el.paused && !el.ended)
       el.pause();
@@ -161,6 +185,7 @@ export function createTtsAudioEngine() {
   }
 
   function stop() {
+    window.clearTimeout(wordTimer);
     generation += 1;
     detachSource(slots[0]);
     detachSource(slots[1]);

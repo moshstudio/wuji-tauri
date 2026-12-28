@@ -4,7 +4,8 @@ import { sanitizePathName } from '@/utils';
 import { alignVideoUrlForDownload } from '@/utils/videoDownloadProxy';
 import { resolveVideoEpisodeUrl } from '@/utils/videoPlayResolver';
 import { useStore } from '../../store';
-import { invokePlugin, isTaskRunning, TASK_PREFIX } from '../utils';
+import { resolveEpisodes } from '../selection';
+import { finishCollection, invokePlugin, isTaskRunning, uniqueCollectionName } from '../utils';
 
 async function dispatchEpisodeChunkDownload(params: {
   taskId: string;
@@ -54,12 +55,12 @@ export async function doRunVideoCollectionFetcher(
   deps: {
     getTasks: () => DownloadTask[];
     addTask: (task: any) => Promise<void>;
-    markTaskError: (id: string, error: string) => Promise<void>;
     loadTasks: () => Promise<void>;
   },
 ) {
   const store = useStore();
-  const episodes = resource.episodes || [];
+  const saved = deps.getTasks().find(t => t.id === taskId)?.extra?.episodes;
+  const episodes = resolveEpisodes(resource.episodes || [], saved);
   const totalEpisodes = episodes.length;
 
   console.log(
@@ -90,7 +91,11 @@ export async function doRunVideoCollectionFetcher(
     await deps.addTask({ ...taskInStore, totalChunks: totalEpisodes });
   }
 
+  const names = new Map<string, number>();
   for (let i = 0; i < totalEpisodes; i++) {
+    const { episode, title } = episodes[i];
+    const name = sanitizePathName(title, { removeSpaces: false });
+    const episodeTitle = uniqueCollectionName(names, name);
     if (!isTaskRunning(deps.getTasks(), taskId)) {
       console.log(`[VideoFetcher] Task ${taskId} stopped, exiting loop.`);
       return;
@@ -105,7 +110,8 @@ export async function doRunVideoCollectionFetcher(
       continue;
     }
 
-    const episode = episodes[i];
+    if (!episode)
+      continue;
     console.log(
       `[VideoFetcher] Processing ${i + 1}/${totalEpisodes}: ${episode.title}`,
     );
@@ -127,11 +133,9 @@ export async function doRunVideoCollectionFetcher(
 
       if (firstAttemptUrlMap.isLive) {
         console.warn(`[VideoFetcher] Skipping live stream: ${episode.title}`);
-        await invokePlugin('mark_chunk_completed', { taskId, index: i });
         continue;
       }
 
-      let downloaded = false;
       try {
         const firstDownloadTarget = await alignVideoUrlForDownload(
           firstAttemptUrlMap,
@@ -143,12 +147,11 @@ export async function doRunVideoCollectionFetcher(
         await dispatchEpisodeChunkDownload({
           taskId,
           index: i,
-          episodeTitle: episode.title,
+          episodeTitle,
           saveRootPath: taskInStore?.savePath || video.title || 'video',
           url: firstDownloadTarget.url,
           headers: firstDownloadTarget.headers || {},
         });
-        downloaded = true;
       }
       catch (firstError) {
         if (!isTaskRunning(deps.getTasks(), taskId))
@@ -173,6 +176,8 @@ export async function doRunVideoCollectionFetcher(
             allowWebviewFallback: true,
           });
 
+          if (retryUrlMap.isLive)
+            continue;
           const retryDownloadTarget = await alignVideoUrlForDownload(
             retryUrlMap,
             {
@@ -183,12 +188,11 @@ export async function doRunVideoCollectionFetcher(
           await dispatchEpisodeChunkDownload({
             taskId,
             index: i,
-            episodeTitle: episode.title,
+            episodeTitle,
             saveRootPath: taskInStore?.savePath || video.title || 'video',
             url: retryDownloadTarget.url,
             headers: retryDownloadTarget.headers || {},
           });
-          downloaded = true;
         }
         catch (retryError) {
           console.error(
@@ -199,12 +203,6 @@ export async function doRunVideoCollectionFetcher(
             return; // 如果是由于暂停导致的，直接停止 fetcher
         }
       }
-
-      if (downloaded && isTaskRunning(deps.getTasks(), taskId)) {
-        // HTTP 分片会在落盘时写入；M3U8 合集以前只更新了进度。
-        // 这里再标记一次，避免收尾时 completedChunks 仍为空。
-        await invokePlugin('mark_chunk_completed', { taskId, index: i });
-      }
     }
     catch (e) {
       console.error(`[VideoFetcher] Episode ${episode.title} failed:`, e);
@@ -212,38 +210,7 @@ export async function doRunVideoCollectionFetcher(
     }
   }
 
-  // 刷新任务列表以确保状态最新
-  await deps.loadTasks();
-
-  // 检查是否所有分片都已完成
-  const finalTask = deps.getTasks().find(t => t.id === taskId);
-  const completedCount = finalTask?.completedChunks.length || 0;
-
-  if (isTaskRunning(deps.getTasks(), taskId)) {
-    if (completedCount > 0) {
-      await invokePlugin('finalize_collection_download', { taskId });
-      console.log(`[VideoFetcher] Collection task ${taskId} fully completed.`);
-    }
-    else {
-      const errorMsg = '所有剧集下载均失败，请检查网络或源站。';
-      console.warn(`[VideoFetcher] ${errorMsg}`);
-      await deps.markTaskError(taskId, errorMsg);
-    }
-  }
-  console.log(`[VideoFetcher] Collection task ${taskId} finalized.`);
-}
-
-export function getVideoTaskId(video: { id: string }, episode?: { id: string }) {
-  const videoId = sanitizePathName(video.id, { removeSpaces: true });
-  const episodeId = episode
-    ? sanitizePathName(episode.id, { removeSpaces: true })
-    : '';
-  return `${TASK_PREFIX.VIDEO}${videoId}${episodeId ? `_${episodeId}` : ''}`;
-}
-
-export function getVideoCollectionTaskId(video: VideoItem) {
-  const videoId = sanitizePathName(video.id, { removeSpaces: true });
-  return `${TASK_PREFIX.VIDEO_COLL}${videoId}`;
+  await finishCollection(taskId, totalEpisodes, deps);
 }
 
 export function getVideoSavePath(video: { id: string; title: string }, playUrl: string, episode?: { id: string; title: string }) {
@@ -279,5 +246,6 @@ export function getVideoCollectionSavePath(video: VideoItem) {
   const videoId = sanitizePathName(video.id, { removeSpaces: true });
   return sanitizePathName(video.title || videoId, {
     removeSpaces: false,
-  });
+    maxLength: 60,
+  }) || '视频';
 }

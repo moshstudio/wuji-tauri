@@ -9,16 +9,19 @@ import type { Lyric } from '@/utils/lyric';
 import { debounceFilter, useStorageAsync } from '@vueuse/core';
 import { joinSongArtists } from '@wuji-tauri/components';
 import { fetch } from '@wuji-tauri/fetch';
-import { SongPlayMode } from '@wuji-tauri/source-extension';
+import { SongPlayMode } from '@wuji-tauri/source-extension/enums';
 import _ from 'lodash';
 import { defineStore } from 'pinia';
 import * as androidMedia from 'tauri-plugin-mediasession-api';
 import { showFailToast, showLoadingToast, showToast } from 'vant';
 import { onMounted, onUnmounted, ref, triggerRef, watch } from 'vue';
 import { setInterval, setTimeout } from 'worker-timers';
-import { songUrlToString } from '@/utils';
+import { useSongPlayback } from '@/hooks/useSongPlayback';
+import { selectedMedia } from '@/utils/discovery';
 import { getLyric, parseLyric } from '@/utils/lyric';
+import { sameMedia } from '@/utils/shelfIdentity';
 import { getSongCover } from '@/utils/songCover';
+import { beginListRequest, searchOutcome } from '@/utils/sourceListRequest';
 import { useDisplayStore } from './displayStore';
 import { useExtensionStore } from './extensionStore';
 import { useSongCacheStore } from './songCacheStore';
@@ -42,6 +45,8 @@ export const useSongStore = defineStore('song', () => {
   const audioCurrent = ref(0); // 音频当前播放时间
   const audioVolume = useStorageAsync<number>('songVolume', 1); // 音频声音，范围 0-1
   const isPlaying = ref<boolean>(false); // 音频播放状态：true 播放，false 暂停
+  const preparingSong = ref(false);
+  let playRequest = 0;
   const playMode = useStorageAsync<SongPlayMode>(
     'songPlayMode',
     SongPlayMode.list,
@@ -142,144 +147,35 @@ export const useSongStore = defineStore('song', () => {
     return task;
   };
 
-  const switchSongSource = async function* (
-    song: SongInfo,
-  ): AsyncIterableIterator<SongInfo> {
-    for (const source of songSources.value) {
-      const songName = song.name;
-      if (!songName)
-        continue;
-      const singer = joinSongArtists(song.artists);
-      try {
-        const sc = (await extensionStore.getSourceClass(
-          source.item,
-        )) as SongExtension;
-        const songList = await sc?.execSearchSongs(songName);
-        if (!songList)
-          continue;
-        for (const s of songList.list) {
-          if (s.name === songName && joinSongArtists(s.artists) === singer) {
-            // 当前歌曲满足条件
-            yield s;
-            break;
-          }
-        }
-      }
-      catch (error) {
-        console.warn('switchSongSource', error);
-      }
-    }
-  };
+  const playback = useSongPlayback(playingSong, songSources, audioRef);
 
-  const getSongPlayUrl = async (
-    song: SongInfo,
-    options?: {
-      switchSource?: boolean;
-      silent?: boolean;
-    },
-  ): Promise<string | undefined> => {
-    let { switchSource, silent } = options || {};
-    if (switchSource === undefined) {
-      switchSource = displayStore.songAutoSwitchSource;
-    }
-    const cached_url = !silent ? await songCacheStore.getSong(song) : undefined;
-    if (cached_url) {
-      console.log(`${song.name}返回缓存的播放地址${cached_url}`);
-      return cached_url;
-    }
-    let src = null;
-    let headers = null;
-    let t: string | null = null;
-    if (!silent) {
-      t = displayStore.showToast();
-    }
-    if (!song.playUrl) {
-      const source = getSongSource(song.sourceId);
-      if (source) {
-        const sc = (await extensionStore.getSourceClass(
-          source.item,
-        )) as SongExtension;
-        const newUrl = await sc?.execGetSongUrl(song);
-        if (typeof newUrl === 'string') {
-          src = newUrl;
-        }
-        else if (newUrl instanceof Object) {
-          src
-            = newUrl['128k']
-              || newUrl['128']
-              || newUrl['320k']
-              || newUrl['320']
-              || newUrl.flac
-              || '';
-          headers = newUrl.headers || null;
-          if (headers) {
-            song.playHeaders = headers;
-          }
-          if (newUrl.lyric) {
-            song.lyric = newUrl.lyric;
-          }
-        }
-      }
-    }
-    else {
-      if (typeof song.playUrl === 'string') {
-        src = song.playUrl;
-      }
-      else if (song.playUrl instanceof Object) {
-        src = songUrlToString(song.playUrl);
-        headers = song.playUrl.headers || null;
-        if (headers) {
-          song.playHeaders = headers;
-        }
-      }
-
-      if (src && src.startsWith('blob:') && silent) {
-        src = null;
-      }
-    }
-    if (!src) {
-      // 使用其他源的播放地址
-      if (switchSource) {
-        let newSrc: string | undefined;
-        for await (const s of switchSongSource(song)) {
-          if (song.id !== playingSong.value.id) {
-            // 切换了歌曲
-            return;
-          }
-          console.log(`${song.name} 使用其他源播放地址`, JSON.stringify(s));
-          newSrc = await getSongPlayUrl(s, { switchSource: false, silent });
-
-          if (newSrc) {
-            src = newSrc;
-            await songCacheStore.replaceSongSrc(song, s);
-            break;
-          }
-        }
-      }
-    }
+  async function switchPlaybackSource(song: SongInfo) {
+    const ticket = ++playRequest;
+    preparingSong.value = true;
     try {
-      if (src && !silent) {
-        await songCacheStore.saveSongv2(song, src, {
-          headers: headers || undefined,
-          verify: false,
-        });
+      const tts = useTTSStore();
+      if (tts.isReading)
+        tts.stop();
+      const result = await playback.start(song);
+      if (ticket !== playRequest || result === 'cancelled')
+        return false;
+      if (result !== 'playing') {
+        showFailToast('该音源暂时无法播放');
+        return false;
       }
+      consecutivePlayFailures.value = 0;
+      return true;
     }
-    catch (error) {
-      console.warn(`saveSongv2`, error);
+    catch {
+      if (ticket === playRequest)
+        showFailToast('切换失败，请重试');
+      return false;
     }
-    if (t)
-      displayStore.closeToast(t);
-
-    if (silent) {
-      console.log(`${song.name}返回远程地址${src}`);
-      return src || undefined;
+    finally {
+      if (ticket === playRequest)
+        preparingSong.value = false;
     }
-
-    const ret = await songCacheStore.getSong(song);
-    console.log(`${song.name}返回播放地址${ret}`);
-    return ret;
-  };
+  }
 
   abstract class BaseHelper {
     constructor() {
@@ -375,7 +271,7 @@ export const useSongStore = defineStore('song', () => {
         }
       }
 
-      if (firstSong.id !== playingSong.value?.id) {
+      if (!sameMedia(firstSong, playingSong.value)) {
         if (audioRef.value) {
           audioRef.value.removeAttribute('src');
           audioRef.value.srcObject = null;
@@ -390,6 +286,23 @@ export const useSongStore = defineStore('song', () => {
     }
 
     async onPlay() {
+      const ticket = ++playRequest;
+      playback.cancel();
+      preparingSong.value = true;
+      try {
+        await this.startPlayback(ticket);
+      }
+      catch {
+        if (ticket === playRequest)
+          showFailToast('无法开始播放，请重试');
+      }
+      finally {
+        if (ticket === playRequest)
+          preparingSong.value = false;
+      }
+    }
+
+    private async startPlayback(ticket: number) {
       const ttsStore = useTTSStore();
       if (ttsStore.isReading)
         ttsStore.stop();
@@ -397,51 +310,48 @@ export const useSongStore = defineStore('song', () => {
         return;
       if (!playingSong.value.picUrl) {
         // 获取封面
-        await getSongCover(playingSong.value);
+        void getSongCover(playingSong.value).catch(error => console.warn('获取歌曲封面失败', error));
       }
-      if (!audioRef.value.src && !audioRef.value.srcObject) {
-        // 暂停并重置音频
-        audioRef.value.removeAttribute('src');
-        audioRef.value.srcObject = null;
-        audioRef.value.currentTime = 0;
-        audioCurrent.value = 0;
-        audioDuration.value = 0;
-        isPlaying.value = false;
-        const song = _.cloneDeep(playingSong.value);
-        const url = await getSongPlayUrl(song);
-        if (song.id !== playingSong.value.id) {
-          // 切换了歌曲
-          return;
-        }
-        if (!url) {
-          if (playMode.value === SongPlayMode.single) {
-            showToast(`歌曲 ${song.name} 无法播放`);
-            consecutivePlayFailures.value = 0;
-            return;
-          }
-          consecutivePlayFailures.value++;
-          if (consecutivePlayFailures.value < 5) {
-            await this.nextSong(true);
-          }
-          else {
-            showToast(`歌曲无法播放`);
-            consecutivePlayFailures.value = 0;
-          }
-          return;
-        }
-        else {
-          consecutivePlayFailures.value = 0;
-          audioRef.value.src = url;
-          const song = playingSong.value;
-          if (!song.lyric) {
-            getSongLyric(song);
-          }
-        }
+      if (ticket !== playRequest)
+        return;
+      if (audioRef.value.src || audioRef.value.srcObject) {
+        await audioRef.value.play();
+        return;
       }
-      await audioRef.value.play();
+      const result = await playback.start();
+      if (ticket !== playRequest || result === 'cancelled')
+        return;
+      const song = playingSong.value;
+      if (result === 'playing') {
+        consecutivePlayFailures.value = 0;
+        if (!song.lyric)
+          void getSongLyric(song);
+        return;
+      }
+      if (result === 'trial') {
+        consecutivePlayFailures.value = 0;
+        showToast('仅找到试听片段，可在播放页点击音源手动选择');
+        return;
+      }
+      if (playMode.value === SongPlayMode.single || playingPlaylist.value.length <= 1) {
+        showToast(`歌曲 ${song.name} 无法播放`);
+        consecutivePlayFailures.value = 0;
+        return;
+      }
+      consecutivePlayFailures.value++;
+      if (consecutivePlayFailures.value < Math.min(5, playingPlaylist.value.length)) {
+        await this.nextSong(true);
+      }
+      else {
+        showToast('歌曲无法播放');
+        consecutivePlayFailures.value = 0;
+      }
     }
 
     async onPause(): Promise<void> {
+      playRequest++;
+      playback.cancel();
+      preparingSong.value = false;
       if (!audioRef.value)
         return;
       audioRef.value.pause();
@@ -451,7 +361,7 @@ export const useSongStore = defineStore('song', () => {
       if (!playingPlaylist.value)
         return;
       const index = playingPlaylist.value.findIndex(
-        item => item.id === playingSong.value?.id,
+        item => sameMedia(item, playingSong.value),
       );
       if (index === -1)
         return;
@@ -469,7 +379,7 @@ export const useSongStore = defineStore('song', () => {
       if (!playingPlaylist.value)
         return;
       const index = playingPlaylist.value.findIndex(
-        item => item.id === playingSong.value?.id,
+        item => sameMedia(item, playingSong.value),
       );
       if (index === -1)
         return;
@@ -540,7 +450,7 @@ export const useSongStore = defineStore('song', () => {
       if (ttsStore.isReading)
         ttsStore.stop();
       await super.onPlay();
-      if (playingSong.value && 'mediaSession' in navigator) {
+      if (isPlaying.value && playingSong.value && 'mediaSession' in navigator) {
         this.setMedisSession(playingSong.value, 'playing');
       }
     }
@@ -809,11 +719,16 @@ export const useSongStore = defineStore('song', () => {
   const songRecommendPlayist = async (
     source: SongSource,
     pageNo: number = 1,
+    signal?: AbortSignal,
   ) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as SongExtension;
-    const res = await sc?.execGetRecommendPlaylists(pageNo);
+    const request = beginListRequest(source, 'playlist', signal);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as SongExtension;
+      if (request.current())
+        return sc?.execGetRecommendPlaylists(pageNo);
+    });
+    if (!request.current())
+      return;
     if (res) {
       source.playlist = res;
     }
@@ -884,7 +799,7 @@ export const useSongStore = defineStore('song', () => {
         break;
       }
     }
-    if (!songs) {
+    if (!songs.length) {
       showFailToast(`内容为空`);
     }
     else {
@@ -892,11 +807,19 @@ export const useSongStore = defineStore('song', () => {
     }
   };
 
-  const songRecommendSong = async (source: SongSource, pageNo: number = 1) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as SongExtension;
-    const res = await sc?.execGetRecommendSongs(pageNo);
+  const songRecommendSong = async (
+    source: SongSource,
+    pageNo: number = 1,
+    signal?: AbortSignal,
+  ) => {
+    const request = beginListRequest(source, 'songList', signal);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as SongExtension;
+      if (request.current())
+        return sc?.execGetRecommendSongs(pageNo);
+    });
+    if (!request.current())
+      return;
     if (res) {
       source.songList = res;
     }
@@ -910,43 +833,47 @@ export const useSongStore = defineStore('song', () => {
     source: SongSource,
     keyword: string,
     pageNo: number = 1,
+    signal?: AbortSignal,
   ) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as SongExtension;
-    const res = await sc?.execSearchSongs(keyword, pageNo);
-    if (res) {
-      source.songList = res;
-    }
-    else {
-      source.songList = undefined;
-    }
+    const request = beginListRequest(source, 'songList', signal);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as SongExtension;
+      if (request.current())
+        return sc?.execSearchSongs(keyword, pageNo);
+    });
+    if (!request.current())
+      return;
+    const outcome = searchOutcome(res);
+    source.songList = outcome === 'matches' ? res ?? undefined : undefined;
     triggerRef(songSources);
+    return outcome;
   };
 
   const songSearchPlaylist = async (
     source: SongSource,
     keyword: string,
     pageNo: number = 1,
+    signal?: AbortSignal,
   ) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as SongExtension;
-    const res = await sc?.execSearchPlaylists(keyword, pageNo);
-    if (res) {
-      source.playlist = res;
-    }
-    else {
-      source.playlist = undefined;
-    }
+    const request = beginListRequest(source, 'playlist', signal);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as SongExtension;
+      if (request.current())
+        return sc?.execSearchPlaylists(keyword, pageNo);
+    });
+    if (!request.current())
+      return;
+    const outcome = searchOutcome(res);
+    source.playlist = outcome === 'matches' ? res ?? undefined : undefined;
     triggerRef(songSources);
+    return outcome;
   };
 
   const getPlaylistInfo = (
     source: SongSource,
     playlistId: string,
   ): PlaylistInfo | undefined => {
-    return source.playlist?.list.find(
+    return selectedMedia('playlist', source.item.id, playlistId) || source.playlist?.list.find(
       (item: PlaylistInfo) => item.id === playlistId,
     );
   };
@@ -960,6 +887,7 @@ export const useSongStore = defineStore('song', () => {
     audioCurrent,
     audioVolume,
     isPlaying,
+    preparingSong,
     playMode,
     playProgress,
     onPlay: helper.onPlay,
@@ -978,7 +906,15 @@ export const useSongStore = defineStore('song', () => {
     songSearchPlaylist,
     getPlaylistInfo,
     getSongSource,
-    getSongPlayUrl,
+    getSongPlayUrl: playback.getSongPlayUrl,
+    playbackSource: playback.active,
+    playbackChecks: playback.checks,
+    playbackSources: playback.enabled,
+    searchPlaybackSource: playback.searchSource,
+    currentSongBlob: playback.currentBlob,
+    downloadSongAudio: playback.downloadSongAudio,
+    resolveDownloadSong: playback.downloadSong,
+    switchPlaybackSource,
     getSongLyric,
   };
 });

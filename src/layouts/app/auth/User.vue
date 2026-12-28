@@ -1,12 +1,14 @@
 <script lang="ts" setup>
 import type { UserInfo } from '@/types/user';
-import { onMountedOrActivated } from '@vant/use';
+import { useNow } from '@vueuse/core';
 import { storeToRefs } from 'pinia';
 import { showFailToast } from 'vant';
-import { onDeactivated, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
+import AppPullRefresh from '@/components/AppPullRefresh.vue';
 import ProButton from '@/components/button/ProButton.vue';
 import VipButton from '@/components/button/VipButton.vue';
-import MNavBar from '@/components/header/MNavBar.vue';
+import ContentState from '@/components/ContentState.vue';
+import ManagementPage from '@/components/ManagementPage.vue';
 import { router } from '@/router';
 import { useCloudSyncScheduler, useCloudSyncSettings } from '@/store';
 import { isMembershipOrderValid } from '@/types/user';
@@ -30,67 +32,61 @@ const cloudSyncScheduler = useCloudSyncScheduler();
 const { enableCloudSync, lastSyncAt, lastSyncError } = storeToRefs(cloudSyncSettings);
 const { status, statusDetail, canUseSync } = storeToRefs(cloudSyncScheduler);
 
-const tmpUserInfo = reactive<Partial<UserInfo>>({});
-const now = ref(Date.now());
-
-onMountedOrActivated(() => {
-  const timer = setInterval(() => {
-    now.value = Date.now();
-  }, 1000);
-  onDeactivated(() => {
-    clearInterval(timer);
-  });
-  onUnmounted(() => {
-    clearInterval(timer);
-  });
+const now = useNow({ interval: 1000 });
+const isRefreshing = ref(false);
+const manualSync = ref(false);
+const syncing = computed(() => manualSync.value || status.value === 'syncing');
+const syncMessage = computed(() => {
+  if (!canUseSync.value)
+    return '开通会员后可使用云同步';
+  if (syncing.value)
+    return status.value === 'syncing' && statusDetail.value ? statusDetail.value : '同步中…';
+  if (!enableCloudSync.value)
+    return '开启自动同步后可立即同步';
+  if (status.value === 'error')
+    return lastSyncError.value || statusDetail.value || '同步失败';
+  return statusDetail.value || '等待同步';
 });
 
-const isRefreshing = ref(false);
-
 async function onRefresh() {
+  if (isRefreshing.value)
+    return;
   isRefreshing.value = true;
-  await props.getUserInfo();
-  isRefreshing.value = false;
-}
-
-watch(
-  () => props.userInfo,
-  () => {
-    if (props.userInfo) {
-      Object.assign(tmpUserInfo, props.userInfo);
-    }
-  },
-  { immediate: true },
-);
-
-function updateName() {
-  showPromptDialog({
-    title: '修改用户名',
-    message: '请输入新的用户名',
-    defaultValue: tmpUserInfo.name,
-    confirmText: '修改昵称',
-  }).then(async (name) => {
-    if (name) {
-      await props.updateUserInfo({ name });
-    }
-  });
-}
-
-function formatSyncTime(ts: number | null | undefined) {
-  if (!ts)
-    return '尚未同步';
   try {
-    return new Date(ts).toLocaleString();
+    await props.getUserInfo();
   }
   catch {
-    return '尚未同步';
+    showFailToast('刷新失败，请稍后重试');
   }
+  finally {
+    isRefreshing.value = false;
+  }
+}
+
+async function updateName() {
+  const name = await showPromptDialog({
+    title: '修改昵称',
+    message: '请输入新的昵称',
+    defaultValue: props.userInfo?.name,
+    confirmText: '保存',
+  });
+  if (name && name !== props.userInfo?.name)
+    await props.updateUserInfo({ name });
 }
 
 async function onSyncNow() {
-  if (!requireCloudSync())
+  if (syncing.value || !requireCloudSync() || !enableCloudSync.value)
     return;
-  await cloudSyncScheduler.syncNow();
+  manualSync.value = true;
+  try {
+    await cloudSyncScheduler.syncNow();
+  }
+  catch {
+    showFailToast('同步失败，请稍后重试');
+  }
+  finally {
+    manualSync.value = false;
+  }
 }
 
 function requireCloudSync(): boolean {
@@ -112,186 +108,107 @@ function goSyncPage(name: 'ManageSync' | 'SyncToServer' | 'SyncFromServer') {
 </script>
 
 <template>
-  <div class="relative flex h-full w-full flex-col overflow-hidden">
-    <MNavBar title="个人中心" />
-    <div
-      class="flex w-full grow select-none flex-col gap-2 overflow-y-auto bg-[--van-background] p-2"
-    >
-      <template v-if="!userInfo">
-        <h2 class="flex items-center justify-center p-2">
-          请先登录
-        </h2>
-        <van-button
-          @click="
-            () => {
-              router.push({ name: 'Login' });
-            }
-          "
-        >
-          登录
-        </van-button>
-      </template>
-      <template v-else>
+  <ManagementPage
+    v-remember-scroll="'.overflow-y-auto'"
+    title="个人中心" :right-text="userInfo ? (isRefreshing ? '刷新中…' : '刷新') : ''" @action="onRefresh"
+  >
+    <ContentState v-if="!userInfo" icon="user-circle-o" title="请先登录" action="登录" @action="router.push({ name: 'Login' })" />
+    <AppPullRefresh v-else :model-value="isRefreshing" @refresh="onRefresh">
+      <div class="profile">
         <van-notice-bar
-          v-if="showTaichiTrailNotice"
-          mode="link"
-          @click="
-            () => {
-              router.push({ name: 'TaiChiFreeTrail' });
-            }
-          "
-        >
-          太极用户免费领会员!
-        </van-notice-bar>
-        <van-pull-refresh
-          v-model="isRefreshing"
-          v-remember-scroll
-          :head-height="100"
-          class="main flex-grow overflow-y-auto overflow-x-hidden"
-          @refresh="onRefresh"
-        >
-          <van-cell-group inset class="user-info-section">
-            <van-cell center class="avatar">
-              <template #title>
-                <div class="flex items-center gap-2">
-                  <div class="h-[42px] w-[42px]">
-                    <van-image
-                      round
-                      width="42px"
-                      height="42px"
-                      :src="tmpUserInfo.photo || ''"
-                    />
-                  </div>
+          v-if="showTaichiTrailNotice" mode="link" text="太极用户免费领会员"
+          @click="router.push({ name: 'TaiChiFreeTrail' })"
+        />
+        <div class="sections">
+          <van-cell-group :border="false">
+            <div class="flex items-center gap-3 py-4">
+              <van-image v-if="userInfo.photo" round width="48" height="48" fit="cover" class="shrink-0" :src="userInfo.photo" />
+              <van-icon v-else name="user-circle-o" size="48" color="var(--van-primary-color)" />
+              <div class="min-w-0 flex-1">
+                <button class="media-title -ml-2 flex min-h-9 max-w-full items-center gap-2 px-2" aria-label="修改昵称" @click="updateName">
+                  <span class="truncate">{{ userInfo.name || '设置昵称' }}</span>
+                  <van-icon name="edit" color="var(--van-primary-color)" />
+                </button>
+                <div class="mt-1 flex items-center gap-1 text-xs text-[--van-text-color-2]">
+                  <van-icon :name="userInfo.isVerified ? 'passed' : 'warning-o'" :color="userInfo.isVerified ? 'var(--van-success-color)' : 'var(--van-warning-color)'" />
+                  {{ userInfo.isVerified ? '邮箱已验证' : '邮箱未验证' }}
                 </div>
-              </template>
-              <template #value>
-                <div class="flex-grow">
-                  <p class="text-sm" @click="updateName">
-                    {{ userInfo.name || '设置昵称' }}
-                  </p>
-                </div>
-              </template>
-              <template v-if="!tmpUserInfo.isVerified" #label>
-                <span class="text-red-500">账号未验证</span>
+              </div>
+            </div>
+            <van-cell title="邮箱" center :title-style="{ flex: '0 0 54px' }">
+              <span class="select-text break-all text-[--van-text-color-2]">{{ userInfo.email || '未绑定' }}</span>
+              <template v-if="userInfo.email" #right-icon>
+                <button class="media-action" aria-label="复制邮箱" @click="clickEmail">
+                  <van-icon name="description" size="18" />
+                </button>
               </template>
             </van-cell>
-            <van-cell
-              title="邮箱"
-              :value="tmpUserInfo.email"
-              clickable
-              class="email"
-              @click="clickEmail"
-            />
-            <van-cell
-              is-link
-              clickable
-              @click="
-                () => {
-                  router.push({ name: 'VipDetail' });
-                }
-              "
-            >
-              <template #title>
-                <div class="flex items-center gap-2">
-                  <VipButton
-                    :is-vip="
-                      isMembershipOrderValid(userInfo.vipMembershipPlan, now)
-                    "
-                    :on-click="() => {}"
-                  />
-                  <ProButton
-                    :is-pro="
-                      isMembershipOrderValid(
-                        userInfo.proMembershipPlan,
-                        now,
-                      )
-                    "
-                    :on-click="() => {}"
-                  />
-                </div>
-              </template>
+            <van-cell title="会员中心" center is-link @click="router.push({ name: 'VipDetail' })">
+              <div class="flex justify-end gap-2">
+                <VipButton :is-vip="isMembershipOrderValid(userInfo.vipMembershipPlan, now.getTime())" />
+                <ProButton :is-pro="isMembershipOrderValid(userInfo.proMembershipPlan, now.getTime())" />
+              </div>
             </van-cell>
-          </van-cell-group>
-
-          <van-cell-group inset class="mt-4">
-            <van-notice-bar
-              v-if="!canUseSync"
-              left-icon="info-o"
-              text="云同步为会员功能，开通后可自动与手动同步"
-            />
-            <van-cell
-              title="自动同步"
-            >
-              <template #right-icon>
-                <van-switch
-                  v-model="enableCloudSync"
-                  size="20px"
-                  :disabled="!canUseSync"
-                />
-              </template>
-            </van-cell>
-            <van-cell
-              class="sync-status-cell"
-              title="同步状态"
-              :is-link="canUseSync && status !== 'syncing'"
-              :value="!canUseSync ? '会员功能' : status === 'syncing' ? '同步中' : '立即同步'"
-              @click="status !== 'syncing' && onSyncNow()"
-            >
-              <template #label>
-                <span class="sync-status-label">
-                  {{
-                    status === 'syncing'
-                      ? statusDetail || '同步中…'
-                      : status === 'error'
-                        ? (lastSyncError || statusDetail || '同步失败')
-                        : `上次同步：${formatSyncTime(lastSyncAt)}`
-                  }}
-                </span>
-              </template>
-            </van-cell>
-            <van-cell
-              title="管理同步数据"
-              label="选择要同步的数据类型"
-              is-link
-              @click="goSyncPage('ManageSync')"
-            />
-            <van-cell
-              title="手动上传"
-              is-link
-              @click="goSyncPage('SyncToServer')"
-            />
-            <van-cell
-              title="手动下载"
-              is-link
-              @click="goSyncPage('SyncFromServer')"
-            />
-          </van-cell-group>
-
-          <!-- 操作按钮 -->
-          <van-cell-group inset class="action-section mt-4">
             <van-cell title="重置密码" is-link @click="resetPassword" />
-            <van-cell title="退出登录" is-link @click="logout" />
           </van-cell-group>
-        </van-pull-refresh>
-      </template>
-    </div>
-  </div>
+          <van-cell-group :border="false">
+            <van-cell center>
+              <template #title>
+                <h2 class="media-title">
+                  云同步
+                </h2>
+              </template>
+              <template #label>
+                <div role="status" class="break-words" :class="{ 'text-[--van-danger-color]': canUseSync && enableCloudSync && status === 'error' }">
+                  {{ syncMessage }}
+                </div>
+                <div v-if="canUseSync">
+                  {{ lastSyncAt ? `上次同步 ${new Date(lastSyncAt).toLocaleString()}` : '尚未同步' }}
+                </div>
+              </template>
+              <template #right-icon>
+                <van-button class="ml-3 shrink-0" size="small" type="primary" plain :loading="syncing" :disabled="canUseSync && !enableCloudSync" @click="onSyncNow">
+                  {{ canUseSync ? '立即同步' : '开通会员' }}
+                </van-button>
+              </template>
+            </van-cell>
+            <van-cell title="自动同步" center>
+              <template #right-icon>
+                <van-switch v-model="enableCloudSync" aria-label="自动同步" :disabled="!canUseSync" />
+              </template>
+            </van-cell>
+            <van-cell title="管理同步数据" is-link @click="goSyncPage('ManageSync')" />
+            <van-cell title="手动上传" is-link @click="goSyncPage('SyncToServer')" />
+            <van-cell title="手动下载" is-link @click="goSyncPage('SyncFromServer')" />
+          </van-cell-group>
+        </div>
+        <van-button block color="var(--van-background-2)" @click="logout">
+          <span class="text-[--van-danger-color]">退出登录</span>
+        </van-button>
+      </div>
+    </AppPullRefresh>
+  </ManagementPage>
 </template>
 
-<style scoped lang="less">
-:deep(.email .van-cell__value) {
-  flex: 2;
+<style scoped>
+.profile, .sections {
+  display: grid;
+  gap: var(--media-gap);
+  grid-template-columns: minmax(0, 1fr);
 }
-:deep(.avatar .van-cell__value) {
-  flex: 2;
+.profile {
+  --van-cell-horizontal-padding: 0;
+  --van-cell-label-color: var(--van-text-color-2);
+  max-width: 960px;
+  margin: auto;
 }
-:deep(.sync-status-cell .van-cell__label) {
+.profile :is(.van-cell-group, .van-button--block, .van-notice-bar) {
   overflow: hidden;
+  border-radius: var(--media-radius);
 }
-.sync-status-label {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.sections > .van-cell-group { border-bottom: 1px solid var(--van-border-color); border-radius: 0; }
+.profile :deep(.van-cell__title) { min-width: 0; }
+@media (min-width: 800px) {
+  .sections { column-gap: 56px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

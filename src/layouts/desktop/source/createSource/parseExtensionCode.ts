@@ -91,7 +91,7 @@ const CONTROL_FLOW_KEYWORDS = new Set([
 /** Whether `/` at `slashIndex` can start a RegExp literal (vs division / comment). */
 function canStartRegexLiteral(source: string, slashIndex: number): boolean {
   let i = slashIndex - 1;
-  while (i >= 0 && /[ \t\u000b\u000c\r\n]/.test(source[i])) {
+  while (i >= 0 && /\s/.test(source[i])) {
     i--;
   }
   if (i < 0) {
@@ -103,7 +103,7 @@ function canStartRegexLiteral(source: string, slashIndex: number): boolean {
     return true;
   }
 
-  if (/[a-zA-Z_$]/.test(c)) {
+  if (/[a-z_$]/i.test(c)) {
     let j = i;
     while (j >= 0 && /[\w$]/.test(source[j])) {
       j--;
@@ -144,7 +144,7 @@ function scanRegexLiteral(source: string, start: number): number {
     }
     if (c === '/' && !inClass) {
       i++;
-      while (i < source.length && /[a-zA-Z]/.test(source[i])) {
+      while (i < source.length && /[a-z]/i.test(source[i])) {
         i++;
       }
       return i;
@@ -298,11 +298,12 @@ interface ExtractedMethod {
 function extractMethods(classBody: string): ExtractedMethod[] {
   const methods: ExtractedMethod[] = [];
   const methodRe
-    = /(?:^|\n)(\s*)(async\s+)?(constructor|[a-zA-Z_$][\w$]*)\s*\([^)]*\)\s*\{/g;
-  let match: RegExpExecArray | null;
-
-  while ((match = methodRe.exec(classBody)) !== null) {
-    const name = match[3];
+    = /(?:^|\n)\s*(?:async\s+)?([a-zA-Z_$][\w$]*)\s*\([^)]*\)\s*\{/g;
+  while (true) {
+    const match = methodRe.exec(classBody);
+    if (!match)
+      break;
+    const name = match[1];
     // Skip control-flow that looks like methods: `if (...) {`, `catch (...) {`
     if (CONTROL_FLOW_KEYWORDS.has(name)) {
       continue;
@@ -386,34 +387,26 @@ export function parseExtensionCode(code: string): ParsedExtensionCode {
   }
 
   const pageMap = METHOD_PAGE_MAP[detected.type];
-  const pages: Record<string, string> = {};
+  const pages: Record<string, string> = Object.create(null);
   const helperMethods: string[] = [];
 
   for (const method of methods) {
     const pageType = pageMap[method.name];
-    if (pageType) {
+    if (typeof pageType === 'string') {
       pages[pageType] = method.code;
     }
-    else if (method.name !== 'constructor') {
+    else {
       helperMethods.push(method.code);
     }
-    else {
-      pages.constructor = method.code;
-    }
   }
 
-  if (!pages.constructor) {
+  const constructorPage: string = 'constructor';
+  const constructorCode = pages[constructorPage];
+  if (!constructorCode) {
     throw new Error('未找到 constructor 方法');
   }
-
-  if (helperMethods.length) {
-    pages.constructor = `${pages.constructor}\n\n${helperMethods.join('\n\n')}`;
-  }
-
   const fields = extractClassFields(classBody, methods);
-  if (fields) {
-    pages.constructor = `${fields}\n\n${pages.constructor}`;
-  }
+  pages[constructorPage] = [fields, constructorCode, ...helperMethods].filter(Boolean).join('\n\n');
 
   const missingMethods = Object.entries(pageMap)
     .filter(([methodName, pageType]) => {

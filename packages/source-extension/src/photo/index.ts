@@ -1,6 +1,9 @@
 import { Extension, transformResult } from '../baseExtension';
 
 export interface PhotoItem {
+  _sourceScoped?: boolean;
+  createTime?: number;
+  photoCount?: number;
   id: string;
   title?: string | null;
   desc?: string | null;

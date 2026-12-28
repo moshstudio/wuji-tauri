@@ -7,9 +7,9 @@ import type { BookSource } from '@/types';
 import { WBookCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { ref, watch } from 'vue';
+import MediaGrid from '@/components/grid/MediaGrid.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
 import { useDisplayStore } from '@/store';
-import ResponsiveGrid2 from '../grid/ResponsiveGrid2.vue';
 
 const props = defineProps<{
   source: BookSource;
@@ -126,14 +126,14 @@ watch(
       >
         暂无数据
       </div>
-      <ResponsiveGrid2 v-else>
-        <template
+      <MediaGrid v-else kind="list">
+        <WBookCard
           v-for="(book, bookIndex) in item.list"
           :key="source.item.id + bookIndex.toString() + book.id"
-        >
-          <WBookCard :book="book" :click="toDetail" />
-        </template>
-      </ResponsiveGrid2>
+          :book="book"
+          :click="toDetail"
+        />
+      </MediaGrid>
 
       <div
         v-if="
@@ -169,14 +169,14 @@ watch(
         :to-page="(page: number) => changePage(0, page)"
       />
     </div>
-    <ResponsiveGrid2>
-      <template
+    <MediaGrid kind="list">
+      <WBookCard
         v-for="(book, bookIndex) in source.list.list"
         :key="source.item.id + bookIndex.toString() + book.id"
-      >
-        <WBookCard :book="book" :click="toDetail" />
-      </template>
-    </ResponsiveGrid2>
+        :book="book"
+        :click="toDetail"
+      />
+    </MediaGrid>
     <div
       v-if="
         (paginationPosition === 'bottom' || paginationPosition === 'both')

@@ -3,6 +3,7 @@ import type {
   BookItem,
   BookChapterList as ChapterList,
 } from '@wuji-tauri/source-extension';
+import { useEventListener } from '@vueuse/core';
 import _ from 'lodash';
 import { showToast } from 'vant';
 import {
@@ -12,14 +13,14 @@ import {
   onBeforeUnmount,
   onDeactivated,
   onMounted,
-  onUnmounted,
   ref,
   watch,
 } from 'vue';
-import { useBookTTS } from '@/hooks/useBookTTS';
+import { useBookTTS, useSpeakingWord } from '@/hooks/useBookTTS';
 import { router } from '@/router';
-import { useBookShelfStore, useBookStore, useTTSStore } from '@/store';
+import { useBookStore, useTTSStore } from '@/store';
 import { findMatchedChapter } from '@/utils/bookSourceAccess';
+import { buildParagraphs, chapterSelector, firstVisibleParagraph, readerShortcut } from '@/utils/readerContent';
 
 export interface LoadedChapter {
   chapter: BookChapter;
@@ -27,74 +28,78 @@ export interface LoadedChapter {
   paragraphs: string[];
 }
 
-export function buildParagraphs(
-  title: string | undefined,
-  content: string,
-): string[] {
-  if (!content)
-    return [];
-  let hasTitle = false;
-  const pList = content
-    .split(/\n|\r\n/)
-    .map((p, i) => {
-      const trimmed = p.trim();
-      if (i === 0 && trimmed === title) {
-        hasTitle = true;
-        return p;
-      }
-      return p.replace(/\s+/g, '');
-    })
-    .filter(p => p !== '');
-
-  if (!hasTitle && title) {
-    pList.unshift(title);
-  }
-  if (title && pList[1] === title.replace(/\s+/g, '')) {
-    pList.splice(1, 1);
-  }
-  return pList;
-}
-
 export interface UseBookReadScrollOptions {
   book: () => BookItem | undefined;
   chapterList: () => ChapterList | undefined;
   chapter: () => BookChapter | undefined;
   chapterContent: () => string | undefined;
+  saveProgress: (item: BookItem, chapter: BookChapter) => void;
+  hasGapBefore: (id: string) => boolean;
   loadChapterContent: (chapter: BookChapter) => Promise<string>;
   nextChapter: () => void;
   toChapter: (chapter: BookChapter) => void;
 }
 
+function characterRect(text: Text, offset: number) {
+  const range = document.createRange();
+  const start = Math.min(offset, text.length - 1);
+  range.setStart(text, start);
+  range.setEnd(text, start + 1);
+  return range.getBoundingClientRect();
+}
+
+// 常规段落按段首恢复。超长段落可能横跨多屏，需要找到可见的第一行。
+function visibleOffset(paragraph: HTMLElement, viewport: DOMRect) {
+  const text = paragraph.firstChild;
+  if (!(text instanceof Text) || !text.length || paragraph.offsetHeight <= viewport.height)
+    return undefined;
+  return firstVisibleParagraph(text.length, i => characterRect(text, i).bottom, viewport.top + 1);
+}
+
+function revealPosition(container: HTMLElement, paragraph: HTMLElement, offset = 0) {
+  container.scrollTop = paragraph.offsetTop;
+  const text = paragraph.firstChild;
+  if (offset > 0 && text instanceof Text && text.length && paragraph.offsetHeight > container.clientHeight) {
+    const line = characterRect(text, offset);
+    container.scrollTop += line.top - container.getBoundingClientRect().top;
+  }
+}
+
 export function useBookReadScroll(options: UseBookReadScrollOptions) {
   const bookStore = useBookStore();
   const ttsStore = useTTSStore();
-  const shelfStore = useBookShelfStore();
 
   const loadedChapters = ref<LoadedChapter[]>([]);
   const activeChapterId = ref<string>();
   const isLoadingNext = ref(false);
   const isLoadingPrev = ref(false);
+  const nextFailed = ref(false);
+  const prevFailed = ref(false);
   const noMoreNext = ref(false);
   const noMorePrev = ref(false);
   const MAX_LOADED_CHAPTERS = 7;
 
   const showMenu = ref(false);
   const scrollContainer = ref<HTMLElement | null>(null);
+  useSpeakingWord(() => scrollContainer.value?.querySelector('p.speaking'));
   const isRecovering = ref(false);
   let lastInternalChapterId = '';
+  let restoreTimer: ReturnType<typeof setTimeout> | undefined;
+  let releaseTimer: ReturnType<typeof setTimeout> | undefined;
 
   // ── 章节索引辅助 ──
+  const chapterIndexes = computed(() => new Map(options.chapterList()?.map((ch, i) => [ch.id, i])));
   function getChapterIndex(chapter: BookChapter): number {
     const list = options.chapterList();
     if (!list?.length)
       return -1;
-    const byId = list.findIndex(c => c.id === chapter.id);
+    const byId = chapterIndexes.value.get(chapter.id) ?? -1;
     if (byId >= 0)
       return byId;
     const matched = findMatchedChapter(list, chapter, String(chapter.id));
     if (!matched)
       return -1;
-    return list.findIndex(c => c.id === matched.id);
+    return chapterIndexes.value.get(matched.id) ?? -1;
   }
 
   function getNextChapterMeta(chapter: BookChapter): BookChapter | undefined {
@@ -102,16 +107,27 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
     const idx = getChapterIndex(chapter);
     if (idx < 0 || !list)
       return undefined;
-    return list[idx + 1];
+    const next = list[idx + 1];
+    return next && !options.hasGapBefore(next.id) ? next : undefined;
   }
 
   function getPrevChapterMeta(chapter: BookChapter): BookChapter | undefined {
     const list = options.chapterList();
     const idx = getChapterIndex(chapter);
-    if (idx <= 0 || !list)
+    if (idx <= 0 || !list || options.hasGapBefore(chapter.id))
       return undefined;
     return list[idx - 1];
   }
+
+  const prevGap = computed(() => {
+    const first = loadedChapters.value[0]?.chapter;
+    return !!first && options.hasGapBefore(first.id);
+  });
+  const nextGap = computed(() => {
+    const last = loadedChapters.value.at(-1)?.chapter;
+    const next = last && options.chapterList()?.[getChapterIndex(last) + 1];
+    return !!next && options.hasGapBefore(next.id);
+  });
 
   /** 目录未就绪或当前章对不上时，不能把边界锁死 */
   function refreshBoundaryFlags() {
@@ -137,7 +153,8 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
     return loadedChapters.value.find(c => c.chapter.id === id);
   });
 
-  const { currentPIndex, playTTS: originalPlayTTS } = useBookTTS({
+  const playParagraph = useBookTTS({
+    textAt: index => ttsChapter.value?.paragraphs[index],
     title: () => ttsChapter.value?.chapter.title,
     chapterContent: () => ttsChapter.value?.content,
     chapterId: () => ttsChapter.value?.chapter.id,
@@ -205,54 +222,72 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
     options.toChapter(prevMeta);
   }
 
-  const getCurrentParagraphIndex = (chapterId: string): number => {
+  function visiblePosition(chapterId: string) {
     const container = scrollContainer.value;
-    if (!container)
-      return -1;
-    const chapterWrapper = container.querySelector(
-      `[data-chapter-id="${chapterId}"]`,
-    );
-    if (!chapterWrapper)
-      return -1;
+    const paragraphs = container?.querySelector(chapterSelector(chapterId))?.getElementsByTagName('p');
+    if (!container || !paragraphs?.length)
+      return;
+    const viewport = container.getBoundingClientRect();
+    if (!viewport.height || !viewport.width)
+      return;
+    // scrollTop 会取整，忽略上一段不足一像素的尾部。
+    const index = firstVisibleParagraph(paragraphs.length, i => paragraphs[i].getBoundingClientRect().bottom, viewport.top + 1);
+    const paragraph = paragraphs[index];
+    return { index, paragraph, offset: visibleOffset(paragraph, viewport) };
+  }
 
-    const paragraphs = chapterWrapper.querySelectorAll('p');
-    const containerRect = container.getBoundingClientRect();
-    if (containerRect.height === 0 || containerRect.width === 0)
-      return -1;
+  watch(
+    () => [bookStore.fontSize, bookStore.fontFamily, bookStore.lineHeight, bookStore.readPGap, bookStore.paddingX],
+    () => {
+      const id = activeChapterId.value;
+      if (!id || isRecovering.value)
+        return;
+      const position = visiblePosition(id);
+      if (!position)
+        return;
+      nextTick(() => {
+        const container = scrollContainer.value;
+        if (activeChapterId.value === id && container?.contains(position.paragraph))
+          revealPosition(container, position.paragraph, position.offset);
+      });
+    },
+  );
 
-    for (let i = 0; i < paragraphs.length; i++) {
-      const p = paragraphs[i];
-      const rect = p.getBoundingClientRect();
-      if (rect.bottom > containerRect.top)
-        return i;
-    }
-    return 0;
-  };
+  function playTTS() {
+    if (!activeChapterId.value)
+      return;
+    ttsActiveChapterId.value = activeChapterId.value;
+    const start = visiblePosition(activeChapterId.value);
+    playParagraph(start?.index ?? 0, start?.offset);
+  }
 
-  const playTTS = () => {
-    if (!ttsActiveChapterId.value && activeChapterId.value) {
-      ttsActiveChapterId.value = activeChapterId.value;
-      // 首次开始听书时，从当前可见的段落开始
-      const startP = getCurrentParagraphIndex(activeChapterId.value);
-      if (startP !== -1) {
-        currentPIndex.value = startP;
-      }
-    }
-    originalPlayTTS();
-  };
-
-  watch(currentPIndex, (newIndex) => {
-    if (ttsStore.isReading) {
-      const chId = ttsActiveChapterId.value || activeChapterId.value;
-      // 使用属性选择器以安全处理包含特殊字符（如 / 或 .）的章节 ID
-      const el = document.querySelector(
-        `[data-chapter-id="${chId}"] [data-p-index="${newIndex}"]`,
+  // 普通段落只在换段时定位，横跨多屏的段落按当前词的位置滚动。
+  watch(
+    [() => ttsStore.speakingParagraph, () => ttsStore.speakingCharIndex],
+    ([speaking, offset], [previous]) => {
+      const container = scrollContainer.value;
+      if (!container || !speaking || isRecovering.value || offset < 0)
+        return;
+      const paragraph = container.querySelector<HTMLElement>(
+        `${chapterSelector(speaking.chapterId)} [data-p-index="${speaking.index}"]`,
       );
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (!paragraph)
+        return;
+      const text = paragraph.firstChild;
+      const viewport = container.getBoundingClientRect();
+      if (paragraph.offsetHeight > viewport.height && text instanceof Text && text.length) {
+        const line = characterRect(text, offset);
+        if (line.top < viewport.top || line.bottom > viewport.top + viewport.height * 0.8)
+          container.scrollBy({ top: line.top - viewport.top - viewport.height * 0.3, behavior: 'smooth' });
       }
-    }
-  });
+      else if (speaking !== previous) {
+        const rect = paragraph.getBoundingClientRect();
+        if (rect.top < viewport.top || rect.bottom > viewport.bottom || speaking.chapterId !== previous?.chapterId)
+          paragraph.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    },
+    { flush: 'post' },
+  );
 
   // 当听书停止时，清空追踪 ID，以便下次从当前可见位置重新开始
   watch(
@@ -275,27 +310,31 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
     if (isRecovering.value)
       return;
     const currentBook = options.book();
-    if (activeChapterId.value && currentBook) {
-      const chapter = options
-        .chapterList()
-        ?.find(c => c.id === activeChapterId.value);
-      if (chapter) {
-        const pIndex = getCurrentParagraphIndex(activeChapterId.value);
-        if (pIndex !== -1) {
-          chapter.readingParagraph = pIndex;
-          shelfStore.updateBookReadInfo(currentBook, chapter);
-        }
-      }
-    }
+    const id = activeChapterId.value;
+    if (!id || !currentBook)
+      return;
+    const index = chapterIndexes.value.get(id);
+    const chapter = index === undefined ? options.chapter() : options.chapterList()?.[index];
+    const position = visiblePosition(id);
+    if (!position || chapter?.id !== id)
+      return;
+    // 普通段落整段可见时保留翻页模式的段内位置，避免切回来时退到上一页。
+    if (position.index === chapter.readingParagraph && (position.offset === undefined || position.offset === (chapter.readingOffset ?? 0)))
+      return;
+    chapter.readingParagraph = position.index;
+    chapter.readingPage = undefined;
+    chapter.readingOffset = position.offset;
+    options.saveProgress(currentBook, chapter);
   };
 
   const debouncedSaveProgress = _.debounce(forceSaveProgress, 500);
 
   // ── 章节切换与路由同步 ──
   const syncRouteToActiveChapter = (chapterId: string) => {
-    if (chapterId && chapterId !== lastInternalChapterId) {
+    if (router.currentRoute.value.name === 'BookRead' && chapterId && chapterId !== lastInternalChapterId) {
       lastInternalChapterId = chapterId;
       router.replace({
+        query: router.currentRoute.value.query,
         params: {
           ...router.currentRoute.value.params,
           chapterId,
@@ -317,7 +356,7 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
     if (ttsStore.isReading && ttsActiveChapterId.value) {
       const ttsId = ttsActiveChapterId.value;
       const ttsEl = container.querySelector(
-        `[data-chapter-id="${ttsId}"]`,
+        chapterSelector(ttsId),
       ) as HTMLElement;
       if (ttsEl) {
         const rect = ttsEl.getBoundingClientRect();
@@ -353,7 +392,8 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
   async function loadNextChapter() {
     if (isLoadingNext.value || noMoreNext.value)
       return;
-    const last = loadedChapters.value[loadedChapters.value.length - 1];
+    const buffer = loadedChapters.value;
+    const last = buffer[buffer.length - 1];
     if (!last)
       return;
     const nextCh = getNextChapterMeta(last.chapter);
@@ -364,9 +404,16 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
       return;
     }
 
+    nextFailed.value = false;
     isLoadingNext.value = true;
     try {
-      const content = await options.loadChapterContent(nextCh);
+      const content = await options.loadChapterContent(nextCh).catch(() => '');
+      if (loadedChapters.value[loadedChapters.value.length - 1] !== last)
+        return;
+      if (!content) {
+        nextFailed.value = true;
+        return;
+      }
       loadedChapters.value.push({
         chapter: nextCh,
         content,
@@ -376,6 +423,8 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
         noMoreNext.value = true;
 
       await nextTick();
+      if (loadedChapters.value !== buffer)
+        return;
 
       // 智能修剪：听书中优先保住朗读章节，避免正在读的章被卸掉
       const keepId = ttsActiveChapterId.value || activeChapterId.value;
@@ -403,6 +452,8 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
           }
           if (trimmed) {
             await nextTick();
+            if (loadedChapters.value !== buffer)
+              return;
             const newScrollHeight = scrollEl.scrollHeight;
             scrollEl.scrollTop -= prevScrollHeight - newScrollHeight;
           }
@@ -410,14 +461,16 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
       }
     }
     finally {
-      isLoadingNext.value = false;
+      if (loadedChapters.value === buffer)
+        isLoadingNext.value = false;
     }
   }
 
   async function loadPrevChapter() {
     if (isLoadingPrev.value || noMorePrev.value)
       return;
-    const first = loadedChapters.value[0];
+    const buffer = loadedChapters.value;
+    const first = buffer[0];
     if (!first)
       return;
     const prevCh = getPrevChapterMeta(first.chapter);
@@ -432,28 +485,40 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
     if (!scrollEl)
       return;
 
+    // 加载、重试和首章提示的高度不同。以原正文为锚点，避免恢复位置时多退一段。
+    const anchor = scrollEl.querySelector<HTMLElement>(chapterSelector(first.chapter.id));
+    const initialTop = anchor?.offsetTop;
+    prevFailed.value = false;
     isLoadingPrev.value = true;
     try {
-      const content = await options.loadChapterContent(prevCh);
-      const prevScrollHeight = scrollEl.scrollHeight;
-
-      loadedChapters.value.unshift({
-        chapter: prevCh,
-        content,
-        paragraphs: buildParagraphs(prevCh.title, content),
-      });
-
-      if (!getPrevChapterMeta(prevCh))
-        noMorePrev.value = true;
+      const content = await options.loadChapterContent(prevCh).catch(() => '');
+      if (loadedChapters.value[0] !== first)
+        return;
+      if (content) {
+        loadedChapters.value.unshift({
+          chapter: prevCh,
+          content,
+          paragraphs: buildParagraphs(prevCh.title, content),
+        });
+        if (!getPrevChapterMeta(prevCh))
+          noMorePrev.value = true;
+      }
+      else {
+        prevFailed.value = true;
+      }
 
       // 补偿 scrollTop，在补偿完成前锁定避免 updateActiveChapter 误判
       isRecovering.value = true;
+      isLoadingPrev.value = false;
       await nextTick();
-      const newScrollHeight = scrollEl.scrollHeight;
-      scrollEl.scrollTop += newScrollHeight - prevScrollHeight;
+      if (loadedChapters.value !== buffer)
+        return;
+      if (anchor?.isConnected && initialTop !== undefined && (content || scrollEl.scrollTop > 0))
+        scrollEl.scrollTop += anchor.offsetTop - initialTop;
 
       // 等待浏览器完成布局后释放锁
-      setTimeout(() => {
+      clearTimeout(releaseTimer);
+      releaseTimer = setTimeout(() => {
         isRecovering.value = false;
       }, 80);
 
@@ -475,7 +540,8 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
       }
     }
     finally {
-      isLoadingPrev.value = false;
+      if (loadedChapters.value === buffer)
+        isLoadingPrev.value = false;
     }
   }
 
@@ -484,54 +550,57 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
     [options.chapter, options.chapterContent],
     ([ch, content]) => {
       if (ch && content !== undefined && content !== null) {
-        if (ch.id === lastInternalChapterId)
+        const loaded = loadedChapters.value.find(entry => entry.chapter.id === ch.id);
+        // 滚动同步时保留缓冲区，手动刷新同一章也要展示新正文。
+        if (ch.id === lastInternalChapterId && loaded?.content === content)
           return;
-
-        // 如果目标章节已经在已加载列表中，说明只是正常的滚动同步，不需要销毁缓冲区重置
-        const isAlreadyLoaded = loadedChapters.value.some(
-          lc => lc.chapter.id === ch.id,
-        );
-        const needReset
-          = !isAlreadyLoaded
-            || loadedChapters.value.length === 0
-            || (loadedChapters.value.length === 1
-              && loadedChapters.value[0].content !== content);
-
-        if (needReset) {
-          forceSaveProgress();
+        // 父级已经提交目标章节，不能再把旧章节的延迟保存写回书架。
+        debouncedSaveProgress.cancel();
+        if (!loaded || loaded.content !== content) {
+          if (activeChapterId.value === ch.id)
+            forceSaveProgress();
+          clearTimeout(restoreTimer);
+          clearTimeout(releaseTimer);
+          isLoadingPrev.value = false;
+          isLoadingNext.value = false;
           loadedChapters.value = [
             {
               chapter: ch,
-              content: content || '',
-              paragraphs: buildParagraphs(ch.title, content || ''),
+              content,
+              paragraphs: buildParagraphs(ch.title, content),
             },
           ];
           activeChapterId.value = ch.id;
           lastInternalChapterId = ch.id;
           noMoreNext.value = false;
           noMorePrev.value = false;
+          nextFailed.value = false;
+          prevFailed.value = false;
           if (ttsStore.isReading)
             ttsActiveChapterId.value = ch.id;
 
           refreshBoundaryFlags();
 
           isRecovering.value = true;
+          const buffer = loadedChapters.value;
           nextTick(() => {
             const tryScroll = (attempts = 0) => {
+              if (loadedChapters.value !== buffer)
+                return;
               if (scrollContainer.value) {
-                const extra = ttsStore.isReading
-                  ? 0
-                  : Number(ch.readingParagraph) || 0;
+                const playing = ttsStore.speakingParagraph;
+                const followVoice = playing?.chapterId === ch.id;
+                const extra = followVoice ? playing.index : Number(ch.readingParagraph) || 0;
                 const p = scrollContainer.value.querySelector(
-                  `[data-chapter-id="${ch.id}"] p.index-${extra}`,
+                  `${chapterSelector(ch.id)} [data-p-index="${extra}"]`,
                 ) as HTMLElement;
 
                 if (p) {
                   if (p.offsetTop === 0 && extra > 0 && attempts < 10) {
-                    setTimeout(() => tryScroll(attempts + 1), 50);
+                    restoreTimer = setTimeout(() => tryScroll(attempts + 1), 50);
                     return;
                   }
-                  scrollContainer.value.scrollTop = p.offsetTop;
+                  revealPosition(scrollContainer.value, p, followVoice ? ttsStore.speakingCharIndex : ch.readingOffset);
                 }
                 else {
                   scrollContainer.value.scrollTop = 0;
@@ -541,11 +610,18 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
               void loadPrevChapter();
               void loadNextChapter();
             };
-            setTimeout(() => tryScroll(0), 150);
+            if (loadedChapters.value === buffer && scrollContainer.value)
+              restoreTimer = setTimeout(() => tryScroll(0), 150);
           });
         }
         else {
+          // 从目录跳转到已预读章节时，必须移动阅读位置。
+          activeChapterId.value = ch.id;
           lastInternalChapterId = ch.id;
+          nextTick(() => {
+            if (activeChapterId.value === ch.id)
+              scrollContainer.value?.querySelector(chapterSelector(ch.id))?.scrollIntoView({ block: 'start' });
+          });
           if (ttsStore.isReading)
             ttsActiveChapterId.value = ch.id;
         }
@@ -555,9 +631,9 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
   );
 
   watch(
-    () => options.chapterList()?.length ?? 0,
-    (length) => {
-      if (!length)
+    options.chapterList,
+    (chapters) => {
+      if (!chapters?.length)
         return;
       refreshBoundaryFlags();
       void loadPrevChapter();
@@ -567,7 +643,7 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
 
   function onScroll() {
     const el = scrollContainer.value;
-    if (!el || isRecovering.value || isLoadingNext.value || isLoadingPrev.value)
+    if (!el || isRecovering.value || router.currentRoute.value.name !== 'BookRead')
       return;
 
     // 先更新活跃章节和保存进度，再决定是否加载更多
@@ -575,42 +651,61 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
     debouncedSaveProgress();
 
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceToBottom < 500)
+    if (distanceToBottom < 500 && !nextFailed.value)
       loadNextChapter();
-    if (el.scrollTop < 50)
+    if (el.scrollTop < 50 && !prevFailed.value)
       loadPrevChapter();
 
     // 听书读到缓冲区最后一章时，提前加载下一章，避免跨章断播
     if (
       ttsStore.isReading
       && ttsActiveChapterId.value
+      && !nextFailed.value
       && loadedChapters.value[loadedChapters.value.length - 1]?.chapter.id
-        === ttsActiveChapterId.value
+      === ttsActiveChapterId.value
     ) {
       loadNextChapter();
     }
   }
 
+  useEventListener(document, 'keydown', (event) => {
+    const el = scrollContainer.value;
+    if (!el?.isConnected || router.currentRoute.value.name !== 'BookRead' || !readerShortcut(event))
+      return;
+    const page = Math.max(100, el.clientHeight - 90);
+    const offsets: Record<string, number> = { ArrowUp: -100, ArrowDown: 100, PageUp: -page, PageDown: page };
+    if (typeof offsets[event.key] === 'number') {
+      event.preventDefault();
+      el.scrollBy({ top: offsets[event.key], behavior: 'smooth' });
+    }
+    else if (event.key === ' ' && !event.repeat) {
+      event.preventDefault();
+      showMenu.value = !showMenu.value;
+    }
+  });
+  useEventListener(window, 'pagehide', forceSaveProgress);
+  useEventListener(document, 'visibilitychange', () => {
+    if (document.hidden)
+      forceSaveProgress();
+  });
+
   // ── 生命周期 ──
   let savedScrollTop = 0; // keep-alive 场景下保存滚动位置
 
+  useEventListener(scrollContainer, 'scroll', onScroll, { passive: true });
   onMounted(() => {
-    scrollContainer.value?.addEventListener('scroll', onScroll, {
-      passive: true,
-    });
     // 如果已经正在听书，尝试从 ttsStore 恢复追踪的章节 ID，以确保模式切换后进度依然锁定
-    if (ttsStore.isReading && ttsStore.scrollReadingContent?.chapterId) {
-      ttsActiveChapterId.value = ttsStore.scrollReadingContent.chapterId;
+    if (ttsStore.isReading && ttsStore.speakingParagraph?.chapterId) {
+      ttsActiveChapterId.value = ttsStore.speakingParagraph.chapterId;
     }
   });
 
-  onUnmounted(() => {
-    scrollContainer.value?.removeEventListener('scroll', onScroll);
-  });
-
   onBeforeUnmount(() => {
-    debouncedSaveProgress.cancel?.();
+    clearTimeout(restoreTimer);
+    clearTimeout(releaseTimer);
+    debouncedSaveProgress.cancel();
     forceSaveProgress();
+    loadedChapters.value = [];
   });
 
   onDeactivated(() => {
@@ -662,18 +757,20 @@ export function useBookReadScroll(options: UseBookReadScrollOptions) {
   return {
     loadedChapters,
     activeChapterId,
-    ttsActiveChapterId,
     activeChapterTitle,
     isLoadingNext,
     isLoadingPrev,
+    nextFailed,
+    prevFailed,
+    nextGap,
+    prevGap,
+    loadNextChapter,
+    loadPrevChapter,
     noMoreNext,
     noMorePrev,
     showMenu,
     scrollContainer,
-    currentPIndex,
     computedStyle,
     playTTS,
-    onScroll,
-    forceSaveProgress,
   };
 }

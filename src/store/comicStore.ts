@@ -10,6 +10,8 @@ import _ from 'lodash';
 import { defineStore } from 'pinia';
 import { showFailToast } from 'vant';
 import { ref, triggerRef } from 'vue';
+import { selectedMedia } from '@/utils/discovery';
+import { beginListRequest, searchOutcome } from '@/utils/sourceListRequest';
 import { useComicShelfStore } from './comicShelfStore';
 import { useExtensionStore } from './extensionStore';
 import { createKVStore } from './utils';
@@ -35,11 +37,16 @@ export const useComicStore = defineStore('comic', () => {
     source: ComicSource,
     pageNo: number = 1,
     type?: string,
+    signal?: AbortSignal,
   ) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as ComicExtension;
-    const res = await sc?.execGetRecommendComics(pageNo, type);
+    const request = beginListRequest(source, 'list', signal, type);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as ComicExtension;
+      if (request.current())
+        return sc?.execGetRecommendComics(pageNo, type);
+    });
+    if (!request.current())
+      return;
 
     if (res) {
       if (!type) {
@@ -69,22 +76,20 @@ export const useComicStore = defineStore('comic', () => {
     source: ComicSource,
     keyword: string,
     pageNo: number = 1,
+    signal?: AbortSignal,
   ) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as ComicExtension;
-    const res = await sc?.execSearch(keyword, pageNo);
-    if (res) {
-      if (!_.isArray(res) && !res.list.length) {
-        source.list = undefined;
-        return;
-      }
-      source.list = res;
-    }
-    else {
-      source.list = undefined;
-    }
+    const request = beginListRequest(source, 'list', signal);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as ComicExtension;
+      if (request.current())
+        return sc?.execSearch(keyword, pageNo);
+    });
+    if (!request.current())
+      return;
+    const outcome = searchOutcome(res);
+    source.list = outcome === 'matches' ? res ?? undefined : undefined;
     triggerRef(comicSources);
+    return outcome;
   };
 
   const comicDetail = async (
@@ -130,7 +135,7 @@ export const useComicStore = defineStore('comic', () => {
     const checkFromShelf = () => {
       for (const shelf of shelfStore.comicShelf) {
         for (const comic of shelf.comics) {
-          if (comic.comic.id === comicId) {
+          if (comic.comic.id === comicId && comic.comic.sourceId === source.item.id) {
             return comic.comic;
           }
         }
@@ -139,7 +144,7 @@ export const useComicStore = defineStore('comic', () => {
 
     const checkFromHistory = () => {
       for (const comic of shelfStore.comicHistory) {
-        if (comic.comic.id === comicId) {
+        if (comic.comic.id === comicId && comic.comic.sourceId === source.item.id) {
           return comic.comic;
         }
       }
@@ -157,12 +162,7 @@ export const useComicStore = defineStore('comic', () => {
       }
     };
 
-    if (shelfStore.isComicInShelf(comicId)) {
-      return checkFromShelf();
-    }
-    else {
-      return checkFromHistory() || fromSource();
-    }
+    return checkFromShelf() || checkFromHistory() || selectedMedia('comic', source.item.id, comicId) || fromSource();
   };
 
   return {

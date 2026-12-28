@@ -1,7 +1,7 @@
 import type { VideoItem } from '@wuji-tauri/source-extension';
 import type { Ref } from 'vue';
-import { computed, ref } from 'vue';
 import { storeToRefs } from 'pinia';
+import { computed, ref } from 'vue';
 import { router } from '@/router';
 import { useVideoShelfStore } from '@/store';
 
@@ -11,7 +11,7 @@ export function useVideoShelfActions(videoId: Ref<string>, videoItem: Ref<VideoI
 
   const inShelf = computed(() =>
     videoShelf.value.some(shelf =>
-      shelf.videos.some(video => video.video.id === videoId.value),
+      shelf.videos.some(video => video.video.id === videoId.value && video.video.sourceId === videoItem.value?.sourceId),
     ),
   );
 

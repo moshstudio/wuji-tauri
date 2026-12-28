@@ -1,50 +1,24 @@
 <script setup lang="ts">
 import type { Swiper as SwiperClass } from 'swiper/types';
-import { Icon } from '@iconify/vue';
 import { joinSongArtists, LoadImage } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
 import { Swiper, SwiperSlide } from 'swiper/vue';
 import { computed, reactive } from 'vue';
 import { useSongStore } from '@/store';
+import { sameMedia } from '@/utils/shelfIdentity';
 
 import 'swiper/css';
 
 const songStore = useSongStore();
 const { playingSong, playingPlaylist } = storeToRefs(songStore);
 
-// 获取相邻歌曲信息
-const previousSong = computed(() => {
-  if (!playingSong.value || !playingPlaylist.value.length)
-    return null;
-  const index = playingPlaylist.value.findIndex(
-    item => item.id === playingSong.value?.id,
-  );
-  if (index === -1)
-    return null;
-  if (index === 0) {
-    return playingPlaylist.value[playingPlaylist.value.length - 1];
-  }
-  else {
-    return playingPlaylist.value[index - 1];
-  }
-});
-const nextSong = computed(() => {
-  if (!playingSong.value || !playingPlaylist.value.length)
-    return null;
-  const index = playingPlaylist.value.findIndex(
-    item => item.id === playingSong.value?.id,
-  );
-  if (index === -1)
-    return null;
-  if (index === playingPlaylist.value.length - 1) {
-    return playingPlaylist.value[0];
-  }
-  else {
-    return playingPlaylist.value[index + 1];
-  }
-});
-
-const threeSongs = reactive([previousSong, playingSong, nextSong]);
+const currentIndex = computed(() => playingPlaylist.value.findIndex(item => sameMedia(item, playingSong.value)));
+function adjacent(offset: number) {
+  const index = currentIndex.value;
+  const list = playingPlaylist.value;
+  return index < 0 ? null : list[(index + offset + list.length) % list.length];
+}
+const threeSongs = reactive([computed(() => adjacent(-1)), playingSong, computed(() => adjacent(1))]);
 
 // 滑动结束处理
 async function onSwipeChange(swiper: SwiperClass) {
@@ -82,18 +56,10 @@ async function onSwipeChange(swiper: SwiperClass) {
             :headers="song.value.picHeaders"
           >
             <template #loading>
-              <Icon
-                icon="pepicons-pop:music-note-double"
-                width="16"
-                height="16"
-              />
+              <van-icon name="music-o" size="22" />
             </template>
             <template #error>
-              <Icon
-                icon="pepicons-pop:music-note-double"
-                width="16"
-                height="16"
-              />
+              <van-icon name="music-o" size="22" />
             </template>
           </LoadImage>
         </div>

@@ -126,6 +126,7 @@ export const useDisplayStore = defineStore('display', () => {
       );
 
       window.addEventListener('beforeunload', () => {
+        unlisten();
         tray.value?.close();
       });
     });
@@ -249,7 +250,9 @@ export const useDisplayStore = defineStore('display', () => {
   const videoVolume = useStorageAsync('videoVolume', 1);
   const videoPlaybackRate = useStorageAsync('videoPlaybackRate', 1);
 
-  const statusBarColor = ref<string>(isDark.value ? '#000000' : '#ffffff');
+  // 与 palette.css 的导航栏底色保持一致，阅读器和视频仍可单独指定颜色。
+  const defaultStatusBarColor = () => isDark.value ? '#1c222d' : '#ffffff';
+  const statusBarColor = ref<string>(defaultStatusBarColor());
   const statusBarStyle = ref<'light' | 'dark'>(isDark.value ? 'light' : 'dark');
   const statusBarOwner = ref<symbol | null>(null);
 
@@ -267,7 +270,7 @@ export const useDisplayStore = defineStore('display', () => {
     }
 
     if (!color) {
-      statusBarColor.value = isDark.value ? '#000000' : '#ffffff';
+      statusBarColor.value = defaultStatusBarColor();
       statusBarStyle.value = isDark.value ? 'light' : 'dark';
       statusBarOwner.value = null;
     }

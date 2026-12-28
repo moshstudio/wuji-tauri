@@ -1,7 +1,10 @@
 export * from './applyChanges';
-export * from './historyMerge';
+export * from './bootstrap';
 export * from './clock';
+export { defaultShelfMeta } from './defaultShelf';
 export * from './fsm';
+export * from './historyMerge';
+export * from './likes';
 export * from './mergeManual';
 export * from './pendingReplay';
 export * from './queue';

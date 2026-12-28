@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { EditorProps, MonacoEditor } from '@guolao/vue-monaco-editor';
-import { VueMonacoEditor } from '@guolao/vue-monaco-editor';
+import { loader, VueMonacoEditor } from '@guolao/vue-monaco-editor';
 import { shallowRef, watch } from 'vue';
+import { useDisplayStore } from '@/store';
 import { addCompletions } from './completions';
 
 const props = defineProps<{
@@ -11,16 +12,18 @@ const props = defineProps<{
   editorChange: (value: string) => void;
 }>();
 
+loader.config({ paths: { vs: '/vs' } });
+
 const editorValue = defineModel<string>('value');
 
+const display = useDisplayStore();
 const monaco = shallowRef<any>();
 
-const editorProps: EditorProps = {
+const editorProps: Omit<EditorProps, 'theme'> = {
   language: 'javascript',
   saveViewState: true,
   width: '100%',
   height: '100%',
-  theme: 'vs-dark',
   options: {
     fontSize: 16,
     lineNumbers: 'on',
@@ -82,6 +85,7 @@ defineExpose({
     <VueMonacoEditor
       :value="value"
       v-bind="editorProps"
+      :theme="display.isDark ? 'vs-dark' : 'vs'"
       :path="path"
       @mount="editorInit"
       @change="handleEditorChange"

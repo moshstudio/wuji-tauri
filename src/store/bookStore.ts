@@ -12,7 +12,8 @@ import { defineStore } from 'pinia';
 import { showFailToast, showToast } from 'vant';
 import { computed, onMounted, ref, triggerRef, watch } from 'vue';
 import { sleep } from '@/utils';
-import { createCancellableFunction } from '@/utils/cancelableFunction';
+import { createChapterReader } from '@/utils/chapterReader';
+import { selectedMedia } from '@/utils/discovery';
 import {
   findThemeInList,
   generateCustomThemeName,
@@ -22,6 +23,7 @@ import {
   migrateCustomThemes,
   normalizeThemeColor,
 } from '@/utils/readTheme';
+import { beginListRequest, searchOutcome } from '@/utils/sourceListRequest';
 import { useBookChapterStore } from './bookChaptersStore';
 import { useBookShelfStore } from './bookShelfStore';
 import { useExtensionStore } from './extensionStore';
@@ -290,11 +292,16 @@ export const useBookStore = defineStore('book', () => {
     source: BookSource,
     pageNo: number = 1,
     type?: string,
+    signal?: AbortSignal,
   ) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as BookExtension;
-    const res = await sc?.execGetRecommendBooks(pageNo, type);
+    const request = beginListRequest(source, 'list', signal, type);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as BookExtension;
+      if (request.current())
+        return sc?.execGetRecommendBooks(pageNo, type);
+    });
+    if (!request.current())
+      return;
 
     if (res) {
       if (!type) {
@@ -326,22 +333,20 @@ export const useBookStore = defineStore('book', () => {
     source: BookSource,
     keyword: string,
     pageNo: number = 1,
+    signal?: AbortSignal,
   ) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as BookExtension;
-    const res = await sc?.execSearch(keyword, pageNo);
-    if (res) {
-      if (!_.isArray(res) && !res.list.length) {
-        source.list = undefined;
-        return;
-      }
-      source.list = res;
-    }
-    else {
-      source.list = undefined;
-    }
+    const request = beginListRequest(source, 'list', signal);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as BookExtension;
+      if (request.current())
+        return sc?.execSearch(keyword, pageNo);
+    });
+    if (!request.current())
+      return;
+    const outcome = searchOutcome(res);
+    source.list = outcome === 'matches' ? res ?? undefined : undefined;
     triggerRef(bookSources);
+    return outcome;
   };
 
   const bookDetail = async (
@@ -364,78 +369,15 @@ export const useBookStore = defineStore('book', () => {
     }
   };
 
-  const cacheBookChapters = createCancellableFunction(
-    async (
-      signal: AbortSignal,
-      source: BookSource,
-      book: BookItem,
-      chapter: BookChapter,
-    ) => {
-      if (!book.chapters)
-        return;
-      const index = book.chapters.findIndex(item => item.id === chapter.id);
-      if (index === -1)
-        return;
-      let count = 1;
-      while (count <= chapterCacheNum.value) {
-        if (signal.aborted) {
-          return;
-        }
-        const targetChapter = book.chapters[index + count];
-        if (targetChapter) {
-          await bookRead(source, book, targetChapter, {
-            cacheMoreChapters: false,
-          });
-        }
-        count += 1;
-        if (count >= book.chapters.length) {
-          return;
-        }
-      }
+  const { bookRead, cacheBookChapters, stopChapterPrefetch } = createChapterReader({
+    getCached: bookChapterStore.getBookChapter,
+    save: bookChapterStore.saveBookChapter,
+    prefetchCount: () => chapterCacheNum.value,
+    async fetchChapter(source, book, chapter) {
+      const extension = await extensionStore.getSourceClass(source.item) as BookExtension | null;
+      return extension ? extension.execGetContent(book, chapter) : null;
     },
-  );
-
-  async function bookRead(
-    source: BookSource,
-    book: BookItem,
-    chapter: BookChapter,
-    options?: {
-      cacheMoreChapters?: boolean;
-      refresh?: boolean;
-    },
-  ): Promise<string | null> {
-    options ||= {};
-    if (options.cacheMoreChapters === undefined) {
-      options.cacheMoreChapters = true;
-    }
-    if (options.refresh === undefined) {
-      options.refresh = false;
-    }
-    if (!options.refresh) {
-      const content = await bookChapterStore.getBookChapter(book, chapter);
-      if (content) {
-        if (options.cacheMoreChapters) {
-          // 缓存书籍
-          cacheBookChapters(source, book, chapter).catch(() => {});
-        }
-        return content;
-      }
-    }
-
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as BookExtension;
-    const res = await sc?.execGetContent(book, chapter);
-    if (res) {
-      await bookChapterStore.saveBookChapter(book, chapter, res);
-      if (options.cacheMoreChapters) {
-        // 缓存书籍
-        cacheBookChapters(source, book, chapter).catch(() => {});
-      }
-    }
-
-    return res;
-  }
+  });
 
   const getBookSource = (sourceId: string): BookSource | undefined => {
     return bookSources.value.find(item => item.item.id === sourceId);
@@ -448,7 +390,7 @@ export const useBookStore = defineStore('book', () => {
     const checkFromShelf = () => {
       for (const shelf of bookShelfStore.bookShelf) {
         for (const book of shelf.books) {
-          if (book.book.id === bookId) {
+          if (book.book.id === bookId && book.book.sourceId === source.item.id) {
             return book.book;
           }
         }
@@ -456,7 +398,7 @@ export const useBookStore = defineStore('book', () => {
     };
     const checkFromHistory = () => {
       for (const book of bookShelfStore.bookHistory) {
-        if (book.book.id === bookId) {
+        if (book.book.id === bookId && book.book.sourceId === source.item.id) {
           return book.book;
         }
       }
@@ -473,13 +415,7 @@ export const useBookStore = defineStore('book', () => {
       }
     };
 
-    // 优先从书架中获取
-    if (bookShelfStore.isBookInShelf(bookId)) {
-      return checkFromShelf();
-    }
-    else {
-      return checkFromHistory() || fromSource();
-    }
+    return checkFromShelf() || checkFromHistory() || selectedMedia('book', source.item.id, bookId) || fromSource();
   };
 
   onMounted(async () => {
@@ -523,6 +459,7 @@ export const useBookStore = defineStore('book', () => {
     bookDetail,
     bookRead,
     cacheBookChapters,
+    stopChapterPrefetch,
     getBookSource,
     getBookItem,
   };

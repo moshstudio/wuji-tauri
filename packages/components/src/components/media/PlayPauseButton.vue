@@ -1,74 +1,35 @@
 <script setup lang="ts">
-import { Icon } from '@iconify/vue';
-import { ref, watch } from 'vue';
+import PlayPauseIcon from './PlayPauseIcon.vue';
 
-const props = withDefaults(
-  defineProps<{
-    size?: number | string;
-    color?: string;
-    isPlaying?: boolean;
-    play: () => void;
-    pause: () => void;
-  }>(),
-  {
-    size: 16,
-    color: 'blue',
-    isPlaying: false,
-  },
-);
-
-const isAnimating = ref(false);
-
-function handleClick() {
-  if (props.isPlaying) {
-    props.pause();
-  }
-  else {
-    props.play();
-  }
-  isAnimating.value = true;
-}
-
-watch(
-  () => props.isPlaying,
-  () => {
-    isAnimating.value = true;
-    setTimeout(() => (isAnimating.value = false), 300);
-  },
-);
+withDefaults(defineProps<{
+  size?: number | string;
+  color?: string;
+  circle?: boolean;
+  isPlaying?: boolean;
+  loading?: boolean;
+  disabled?: boolean;
+  play: () => void;
+  pause: () => void;
+}>(), { size: 16 });
 </script>
 
 <template>
-  <div
-    class="van-haptics-feedback flex items-center justify-center"
-    :class="{ 'scale-90': isAnimating }"
-    @click="handleClick"
+  <button
+    type="button" :disabled="disabled || loading"
+    :aria-busy="loading" :aria-label="loading ? '正在加载歌曲' : isPlaying ? '暂停' : '播放'"
+    @click.stop="isPlaying ? pause() : play()"
   >
-    <transition
-      mode="out-in"
-      enter-active-class="transition-transform duration-200 ease-out"
-      leave-active-class="transition-transform duration-200 ease-out"
-      enter-from-class="scale-0 opacity-0"
-      leave-to-class="scale-0 opacity-0"
-    >
-      <Icon
-        v-if="!isPlaying"
-        key="play"
-        icon="ph:play-fill"
-        :width="size"
-        :height="size"
-        :color="color"
-        class="origin-center transform"
-      />
-      <Icon
-        v-else
-        key="pause"
-        icon="ph:pause-fill"
-        :width="size"
-        :height="size"
-        :color="color"
-        class="origin-center transform"
-      />
-    </transition>
-  </div>
+    <span class="play-icon" :style="{ color }">
+      <PlayPauseIcon :size="size" :circle="circle" :playing="isPlaying" />
+      <van-loading v-if="loading" size="80%" color="currentColor" />
+    </span>
+  </button>
 </template>
+
+<style scoped>
+.play-icon { position: relative; display: grid; }
+.play-icon .van-loading { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; }
+/* 恢复播放也会短暂进入加载状态，保留图标以便从原位置继续变形。 */
+[aria-busy="true"] .play-icon svg { opacity: 0; transition: opacity 0s 150ms; }
+[aria-busy="true"] .play-icon .van-loading { opacity: 1; transition: opacity 0s 150ms; }
+</style>

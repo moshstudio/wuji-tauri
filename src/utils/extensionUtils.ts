@@ -121,9 +121,7 @@ export function tryCatchProxy<T extends object>(target: T): T {
         return function (...args: any[]) {
           const result = originalMethod.apply(target, args);
           if (result instanceof Promise) {
-            return result.catch((e) => {
-              // console.warn(`Error in ${originalMethod}:`, e);
-            });
+            return result.catch(() => undefined);
           }
           else {
             try {

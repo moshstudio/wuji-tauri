@@ -1,5 +1,6 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 use tauri::Manager;
+mod cache;
 mod download_manager;
 mod fetch_plugin;
 mod proxy_plugin;
@@ -63,7 +64,7 @@ pub fn run() {
     }
 
     builder
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(tauri::generate_handler![greet, cache::cache_usage])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

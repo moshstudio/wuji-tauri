@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import type { PhotoDetail, PhotoItem } from '@wuji-tauri/source-extension';
-import { LoadImage, MoreOptionsSheet } from '@wuji-tauri/components';
-import { computed, ref, watch } from 'vue';
+import type { SwipeInstance } from 'vant';
+import { LoadImage } from '@wuji-tauri/components';
+import { computed, onDeactivated, ref, watch } from 'vue';
+import ContentState from '@/components/ContentState.vue';
+import MediaSkeleton from '@/components/grid/MediaSkeleton.vue';
 import MNavBar from '@/components/header/MNavBar.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
 
@@ -11,6 +14,8 @@ const props = withDefaults(
     photoDetail?: PhotoDetail;
     pageNo?: number;
     preview?: boolean;
+    failed?: boolean;
+    inShelf?: boolean;
     back?: () => void;
     toPage: (pageNo?: number) => void;
     toShelf?: (item: PhotoItem) => void;
@@ -20,140 +25,114 @@ const props = withDefaults(
   { pageNo: 1, preview: false },
 );
 
-const pageNo = computed({
-  get() {
-    return props.pageNo;
-  },
-  set(value) {
-    props.toPage(value);
-  },
+const photos = computed(() => props.photoDetail?.photos ?? []);
+const pageCount = computed(() => Number(props.photoDetail?.totalPage || 1));
+const scroll = ref<HTMLElement>();
+const grid = ref(false);
+const opened = ref(false);
+const swipe = ref<SwipeInstance>();
+const start = ref(0);
+const current = ref(0);
+const active = computed(() => photos.value[current.value]);
+function view(index: number) {
+  if (props.preview)
+    return;
+  start.value = index;
+  current.value = index;
+  opened.value = true;
+}
+watch([photos, grid], () => {
+  opened.value = false;
+  if (scroll.value)
+    scroll.value.scrollTop = 0;
 });
-const bubbleOffset = ref({
-  x: document.querySelector('body')!.clientWidth - 130,
-  y: document.querySelector('body')!.clientHeight - 120,
-});
-watch(bubbleOffset, (offset) => {
-  const ch = document.querySelector('body')!.clientHeight;
-  if (offset.y > ch - 90) {
-    offset.y = ch - 90;
-  }
-});
-
-const showNavbarOptions = ref(false);
-const navbarActions = computed(() => [
-  {
-    name: '收藏',
-    callback: () => {
-      if (props.photoItem) {
-        props.toShelf?.(props.photoItem);
-      }
-    },
-  },
-  {
-    name: '下载全集',
-    callback: () => {
-      props.onDownload?.();
-    },
-  },
-]);
-
-const showClickImageOptions = ref(false);
-const clickedItem = ref<string>();
-watch(
-  () => props.photoDetail?.photos,
-  () => {
-    document.querySelector('.photo-detail')?.scrollTo(0, 0);
-  },
-);
+onDeactivated(() => opened.value = false);
 </script>
 
 <template>
-  <div class="relative flex h-full flex-col overflow-hidden">
-    <MNavBar v-if="!preview" :title="photoItem?.title || '图片详情'">
+  <div class="media-page flex h-full min-h-0 flex-col overflow-hidden">
+    <MNavBar v-if="!preview" :title="photoItem?.title || '图片详情'" :click-left="back">
       <template #right>
-        <van-icon name="ellipsis" size="20" @click="showNavbarOptions = true" />
+        <button
+          class="media-action" :disabled="!photoItem" :aria-pressed="inShelf"
+          :aria-label="inShelf ? '已收藏，选择收藏夹' : '收藏'" @click="photoItem && toShelf?.(photoItem)"
+        >
+          <van-icon :name="inShelf ? 'star' : 'star-o'" size="20" />
+        </button>
+        <button class="media-action" aria-label="下载全集" title="下载全集" :disabled="!photos.length" @click="onDownload?.()">
+          <van-icon name="down" size="20" />
+        </button>
       </template>
     </MNavBar>
-
-    <main
-      v-remember-scroll="!preview"
-      class="photo-detail flex grow select-none flex-col overflow-y-auto bg-[--van-background-3]"
-    >
-      <template v-if="photoItem && photoDetail">
-        <div
-          v-for="(item, index) in photoDetail?.photos"
-          :key="index"
-          class="w-full text-center leading-none"
+    <div v-if="photos.length > 1 || pageCount > 1" class="tools">
+      <span class="media-count mr-auto">{{ pageCount > 1 ? '本页 ' : '' }}{{ photos.length }} 张</span>
+      <MPagination v-if="pageCount > 1" :page-no="pageNo" :page-count="pageCount" :to-page="toPage" />
+      <button v-if="photos.length > 1" class="media-action" @click="grid = !grid">
+        <van-icon :name="grid ? 'orders-o' : 'apps-o'" />{{ grid ? '长图' : '网格' }}
+      </button>
+    </div>
+    <main ref="scroll" v-remember-scroll="!preview" class="photo-detail min-h-0 flex-1 select-none overflow-y-auto">
+      <ContentState v-if="!photos.length && failed" error title="图集加载失败" action="重新加载" @action="toPage(pageNo)" />
+      <MediaSkeleton v-else-if="!photoDetail && !photos.length" kind="photo" label="正在加载图片" />
+      <ContentState v-else-if="!photos.length" title="暂无图片" />
+      <div v-else class="gallery" :class="{ tiles: grid }">
+        <button
+          v-for="(url, index) in photos" :key="`${index}-${url}`" class="picture"
+          :aria-label="`查看第 ${index + 1} 张`" :disabled="preview" @click="view(index)"
         >
           <LoadImage
-            :src="item"
-            :headers="photoDetail?.photosHeaders"
-            fit="contain"
-            :compress="false"
-            :lazy-load="true"
-            @click="
-              () => {
-                if (preview) return;
-                clickedItem = item;
-                showClickImageOptions = true;
-              }
-            "
+            :src="url" :headers="photoDetail?.photosHeaders" :fit="grid ? 'cover' : 'contain'"
+            :compress="false" lazy-load
           />
-        </div>
-      </template>
-      <div v-else class="flex flex-col items-center justify-center">
-        <van-loading />
+        </button>
       </div>
-
-      <van-floating-bubble
-        v-if="photoDetail?.totalPage && photoDetail?.totalPage > 1"
-        v-model:offset="bubbleOffset"
-        axis="xy"
-        magnetic="x"
-        :gap="6"
-        teleport=".photo-detail"
-      >
-        <MPagination
-          use-glass
-          :page-no="pageNo"
-          :page-count="Number(photoDetail.totalPage)"
-          :to-page="(pageNo) => toPage(pageNo)"
-        />
-      </van-floating-bubble>
     </main>
+    <van-popup
+      v-if="!preview && opened" v-model:show="opened" teleport="body" close-on-popstate
+      class="viewer" :tabindex="0" @keydown.esc="opened = false"
+      @keydown.left.prevent="swipe?.prev()" @keydown.right.prevent="swipe?.next()"
+    >
+      <van-swipe
+        ref="swipe" :initial-swipe="start" :loop="false" :show-indicators="false" lazy-render
+        class="h-full" @change="index => current = index"
+      >
+        <van-swipe-item v-for="(url, index) in photos" :key="index" @click="opened = false">
+          <LoadImage :src="url" :headers="photoDetail?.photosHeaders" :compress="false" width="100%" height="100%" fit="contain" />
+        </van-swipe-item>
+      </van-swipe>
+      <button v-if="current > 0" class="step left-3" aria-label="上一张" @click="swipe?.prev()">
+        <van-icon name="arrow-left" />
+      </button>
+      <button v-if="current + 1 < photos.length" class="step right-3" aria-label="下一张" @click="swipe?.next()">
+        <van-icon name="arrow" />
+      </button>
+      <div class="viewer-bar">
+        <button aria-label="关闭预览" @click="opened = false">
+          <van-icon name="cross" size="18" />
+        </button>
+        <span>{{ current + 1 }} / {{ photos.length }}</span>
+        <button @click="active && savePic?.(active, photoDetail?.photosHeaders || undefined)">
+          保存
+        </button>
+      </div>
+    </van-popup>
   </div>
-  <MoreOptionsSheet
-    v-if="!preview"
-    v-model="showNavbarOptions"
-    :actions="navbarActions"
-    @select="showNavbarOptions = false"
-  />
-  <MoreOptionsSheet
-    v-if="!preview"
-    v-model="showClickImageOptions"
-    :actions="[
-      {
-        name: '保存到相册',
-        color: '#1989fa',
-        callback: async () => {
-          if (!clickedItem) return;
-          showClickImageOptions = false;
-          savePic?.(clickedItem, photoDetail?.photosHeaders || undefined);
-        },
-      },
-    ]"
-  />
 </template>
 
-<style scoped lang="less">
-:deep(.van-floating-bubble) {
-  height: 40px;
-  width: 120px;
-  border: none;
-  border-radius: 4px;
-  background-color: transparent;
-}
-:deep(.van-floating-bubble:active) {
-  opacity: 1;
+<style scoped>
+.tools { display:flex; align-items:center; gap:8px; padding: 6px var(--media-gutter); width:100%; max-width:1120px; margin-inline:auto; background:var(--van-background-2); }
+.gallery { max-width: 960px; margin: auto; }
+.picture { display:block; width:100%; line-height:0; min-width:0; }
+.picture :deep(.van-image) { max-width:100%; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,clamp(88px, 14vw, 168px)),1fr)); gap:clamp(4px, 0.8vw, 10px); padding: 4px var(--media-gutter) var(--media-gap); max-width:1120px; }
+.tiles .picture { aspect-ratio:1; overflow:hidden; border-radius:var(--media-cover-radius); }
+.tiles :deep(.van-image) { width:100%; height:100%; }
+button:disabled { cursor:default; }
+.viewer.van-popup { background:#0a0a0a; width:100%; height:100%; color:white; }
+.step { position:absolute; top:calc(50% - 20px); width:40px; height:40px; border-radius:50%; background:#0006; font-size:20px; }
+.viewer-bar { position:absolute; top:0; width:100%; display:flex; justify-content:space-between; align-items:center; padding:env(safe-area-inset-top) 8px 0; background:linear-gradient(#0009,transparent); font-size:14px; }
+.viewer-bar button { width:52px; height:48px; }
+@media (min-width: 640px) {
+  .tiles { grid-template-columns:repeat(auto-fill,minmax(148px,1fr)); }
 }
 </style>

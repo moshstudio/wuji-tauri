@@ -5,19 +5,22 @@ import type {
   VideoResource,
   VideoShelf,
 } from '@wuji-tauri/source-extension';
-
 import type { VideoHistory } from '@/types/video';
 
-import { debounceFilter, useStorage, useStorageAsync } from '@vueuse/core';
-import _ from 'lodash';
+import { defaultShelfMeta } from '@wuji-tauri/sync';
 
+import _ from 'lodash';
 import { nanoid } from 'nanoid';
 
 import { defineStore } from 'pinia';
+
 import { showToast } from 'vant';
 import { SyncTypes } from '@/types/sync';
 import { syncHistoryDiff } from '@/utils/historySync';
+import { mediaKey, sameMedia, syncKey } from '@/utils/shelfIdentity';
+import { useAccountData } from './accountData';
 import { enqueueOp } from './cloudSyncOps';
+import { useSettingStore } from './settingStore';
 import { createKVStore } from './utils';
 
 function stripVideoForSync(video: VideoItem) {
@@ -34,32 +37,21 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
   const historyStorage = historyKVStorage.storage;
 
   // 影视收藏⬇️
-  const videoShelf = useStorageAsync<VideoShelf[]>(
+  const videoShelf = useAccountData<VideoShelf[]>(
+    SyncTypes.VideoShelf,
     'videoShelf',
-    [
-      {
-        id: nanoid(),
-        name: '默认收藏',
-        videos: [],
-        createTime: Date.now(),
-      },
-    ],
+    [{ ...defaultShelfMeta('videos'), videos: [] }],
     storage,
-    {
-      eventFilter: debounceFilter(1000),
-    },
+    1000,
   );
 
-  const tabIndex = useStorage<number>('videoShelfTabIndex', 0);
-
   // 阅读历史
-  const videoHistory = useStorageAsync<Array<VideoHistory>>(
+  const videoHistory = useAccountData<Array<VideoHistory>>(
+    SyncTypes.VideoHistory,
     'videoHistory',
     [],
     historyStorage,
-    {
-      eventFilter: debounceFilter(1000),
-    },
+    1000,
   );
 
   const createVideoShelf = (name: string) => {
@@ -98,44 +90,14 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
     });
     return true;
   };
-  const isVideoInShelf = (
-    video: VideoItem | string,
-    shelfId?: string,
-  ): boolean => {
-    let id: string;
-    if (typeof video === 'string') {
-      id = video;
-    }
-    else {
-      id = video.id;
-    }
-    if (shelfId) {
-      return !!videoShelf.value
-        .find(shelf => shelf.id === shelfId)
-        ?.videos
-        .find(b => b.video.id === id);
-    }
-    else {
-      for (const shelf of videoShelf.value) {
-        const find = shelf.videos.find(b => b.video.id === id);
-        if (find) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
+  const isVideoInShelf = (video: VideoItem, shelfId?: string) =>
+    videoShelf.value.some(shelf => (!shelfId || shelf.id === shelfId)
+      && shelf.videos.some(entry => sameMedia(entry.video, video)));
 
-  const isVideoInHistory = (video: VideoItem | string): boolean => {
-    let id: string;
-    if (typeof video === 'string') {
-      id = video;
-    }
-    else {
-      id = video.id;
-    }
-    return !!videoHistory.value.find(item => item.video.id === id);
-  };
+  const isVideoInHistory = (video: VideoItem | string): boolean =>
+    videoHistory.value.some(item => typeof video === 'string'
+      ? item.video.id === video
+      : sameMedia(item.video, video));
 
   const addToViseoSelf = (videoItem: VideoItem, shelfId?: string): boolean => {
     if (!videoShelf.value.length) {
@@ -149,14 +111,13 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
       showToast('收藏夹不存在');
       return false;
     }
-    if (shelf.videos.find(item => item.video.id === videoItem.id)) {
+    if (shelf.videos.find(item => sameMedia(item.video, videoItem))) {
       showToast('收藏中已存在此视频');
       return false;
     }
-    videoItem.extra ||= {};
-    videoItem.extra.selected ||= false; // 用作从书架中删除
     const createTime = Date.now();
     shelf.videos.push({
+      _sourceScoped: true,
       video: _.cloneDeep(videoItem),
       createTime,
     });
@@ -164,9 +125,10 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
     enqueueOp({
       type: SyncTypes.VideoShelf,
       op: 'upsertItem',
-      entityId: videoItem.id,
+      entityId: mediaKey(videoItem),
       parentId: shelf.id,
       payload: {
+        _sourceScoped: true,
         video: stripVideoForSync(videoItem),
         createTime,
       },
@@ -182,12 +144,12 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
       return videoShelf.value
         .find(item => item.id === shelfId)
         ?.videos
-        .find(b => b.video.id === videoItem.id);
+        .find(b => sameMedia(b.video, videoItem));
     }
     else {
       // 遍历所有videoShelf.value， 获取第一个
       for (const shelf of videoShelf.value) {
-        const find = shelf.videos.find(b => b.video.id === videoItem.id);
+        const find = shelf.videos.find(b => sameMedia(b.video, videoItem));
         if (find) {
           return find;
         }
@@ -209,21 +171,14 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
       showToast('收藏不存在');
       return;
     }
-    shelf.videos = shelf.videos.filter((i) => {
-      if (_.isArray(videoItem)) {
-        return !_.some(videoItem, { id: i.video.id });
-      }
-      else {
-        return i.video.id !== videoItem.id;
-      }
-    });
-    const items = _.isArray(videoItem) ? videoItem : [videoItem];
+    const targets = new Set(_.castArray(videoItem).map(mediaKey));
+    const items = _.remove(shelf.videos, entry => targets.has(mediaKey(entry.video)));
     const now = Date.now();
     for (const v of items) {
       enqueueOp({
         type: SyncTypes.VideoShelf,
         op: 'removeItem',
-        entityId: v.id,
+        entityId: syncKey(v, v.video),
         parentId: shelfId,
         clientUpdatedAt: now,
       });
@@ -237,15 +192,17 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
       position?: number;
     },
   ) => {
+    if (!useSettingStore().recordHistory)
+      return;
     const previous = videoHistory.value.slice();
     const video = videoHistory.value.find(
-      item => item.video.id === videoItem.id,
+      item => sameMedia(item.video, videoItem),
     );
     if (video) {
       video.lastReadTime = Date.now();
       video.video.lastWatchEpisodeId = options.episode.id;
       video.video.lastWatchResourceId = options.resource.id;
-      if (options.position) {
+      if (options.position != null) {
         const r = video.video.resources?.find(
           item => item.id === video.video.lastWatchResourceId,
         );
@@ -263,12 +220,13 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
     }
     else {
       const newVideo: VideoHistory = {
+        _sourceScoped: true,
         video: videoItem,
         lastReadTime: Date.now(),
       };
       newVideo.video.lastWatchEpisodeId = options.episode.id;
       newVideo.video.lastWatchResourceId = options.resource.id;
-      if (options.position) {
+      if (options.position != null) {
         const r = newVideo.video.resources?.find(
           item => item.id === newVideo.video.lastWatchResourceId,
         );
@@ -287,13 +245,15 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
       SyncTypes.VideoHistory,
       previous,
       videoHistory.value,
-      videoItem.id,
+      videoItem,
     );
   };
 
   const updateVideoPlayInfo = (
     videoItem: VideoItem,
     options: {
+      ended?: boolean;
+      duration?: number;
       episode: VideoEpisode;
       resource: VideoResource;
       position?: number;
@@ -304,12 +264,17 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
     const now = Date.now();
     for (const shelf of videoShelf.value) {
       for (const video of shelf.videos) {
-        if (video.video.id === videoItem.id) {
+        if (sameMedia(video.video, videoItem)) {
+          const sameEpisode = video.video.lastWatchEpisodeId === options.episode.id
+            && video.video.lastWatchResourceId === options.resource.id;
+          video.lastEpisodeEnded = options.ended ?? (sameEpisode && video.lastEpisodeEnded);
+          video.lastWatchDuration = options.duration ?? (sameEpisode ? video.lastWatchDuration : undefined);
           video.video.lastWatchEpisodeId = options.episode.id;
           video.video.lastWatchResourceId = options.resource.id;
-          (video as VideoItemInShelf & { lastReadTime?: number }).lastReadTime
-            = now;
-          if (options.position) {
+          video.lastReadTime = now;
+          video.lastWatchTitle = options.episode.title;
+          video.lastWatchPosition = options.position ?? options.episode.lastWatchPosition;
+          if (options.position != null) {
             const r = video.video.resources?.find(
               item => item.id === video.video.lastWatchResourceId,
             );
@@ -323,11 +288,16 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
           enqueueOp({
             type: SyncTypes.VideoShelf,
             op: 'updateProgress',
-            entityId: videoItem.id,
+            entityId: syncKey(video, videoItem),
             parentId: shelf.id,
             payload: {
+              _sourceScoped: video._sourceScoped,
               video: stripVideoForSync(video.video),
               lastReadTime: now,
+              lastWatchTitle: video.lastWatchTitle,
+              lastEpisodeEnded: video.lastEpisodeEnded,
+              lastWatchDuration: video.lastWatchDuration,
+              lastWatchPosition: video.lastWatchPosition,
               createTime: video.createTime,
             },
             clientUpdatedAt: now,
@@ -338,20 +308,22 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
     updateVideoHistoryInfo(videoItem, options);
   };
 
-  const clearVideoHistory = () => {
+  const clearVideoHistory = (id?: string, sourceId?: string) => {
     const previous = videoHistory.value.slice();
-    videoHistory.value = [];
-    syncHistoryDiff(SyncTypes.VideoHistory, previous, []);
+    videoHistory.value = id ? previous.filter(item => item.video.id !== id || (sourceId != null && item.video.sourceId !== sourceId)) : [];
+    syncHistoryDiff(SyncTypes.VideoHistory, previous, videoHistory.value);
   };
   const deleteVideoFromShelf = (videoItem: VideoItem, shelfId: string) => {
     const shelf = videoShelf.value.find(item => item.id === shelfId);
     if (!shelf)
       return;
-    _.remove(shelf.videos, item => item.video.id === videoItem.id);
+    const [removed] = _.remove(shelf.videos, item => sameMedia(item.video, videoItem));
+    if (!removed)
+      return;
     enqueueOp({
       type: SyncTypes.VideoShelf,
       op: 'removeItem',
-      entityId: videoItem.id,
+      entityId: syncKey(removed, videoItem),
       parentId: shelfId,
       clientUpdatedAt: Date.now(),
     });
@@ -385,23 +357,14 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
     return storage.loaded && historyStorage.loaded;
   };
   const clear = async () => {
-    videoShelf.value = [
-      {
-        id: nanoid(),
-        name: '默认收藏',
-        videos: [],
-        createTime: Date.now(),
-      },
-    ];
+    videoShelf.value = [{ ...defaultShelfMeta('videos'), videos: [] }];
     clearVideoHistory();
-    await storage.clear();
   };
 
   return {
     storage,
     videoShelf,
     videoHistory,
-    tabIndex,
     createVideoShelf,
     removeVideoShelf,
     isVideoInShelf,

@@ -2,34 +2,34 @@
 import type { ComicItem } from '@wuji-tauri/source-extension';
 import type { ComicSource } from '@/types';
 import type { ComicHistory } from '@/types/comic';
-import { onMountedOrActivated } from '@vant/use';
 import { storeToRefs } from 'pinia';
 import { showConfirmDialog, showLoadingToast, showToast } from 'vant';
-import { ref, triggerRef } from 'vue';
+import { ref, useTemplateRef } from 'vue';
+import ComicSourcePicker from '@/components/dialog/ComicSourcePicker.vue';
 import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
+import { useSourceSearch } from '@/hooks/useSourceSearch';
 import AppComicList from '@/layouts/app/comic/ComicList.vue';
 import DesktopComicList from '@/layouts/desktop/comic/ComicList.vue';
 import { router } from '@/router';
 import {
   useComicShelfStore,
-  useDisplayStore,
   useStore,
   useSubscribeSourceStore,
 } from '@/store';
-import { createCancellableFunction } from '@/utils/cancelableFunction';
 import { shouldLoadHomeRecommend } from '@/utils/homeRecommend';
 import { ensureSource } from '@/utils/sourceAccess';
+import { listAction } from '@/utils/sourceListRequest';
 
 const store = useStore();
-const displayStore = useDisplayStore();
 const comicShelfStore = useComicShelfStore();
 const subscribeStore = useSubscribeSourceStore();
 const { comicHistory } = storeToRefs(comicShelfStore);
 const { comicSources } = storeToRefs(store);
 
 const searchValue = ref('');
+const picker = useTemplateRef('picker');
 
-const recommend = createCancellableFunction(
+const recommend = listAction(
   async (signal: AbortSignal, force: boolean = false) => {
     await Promise.all(
       comicSources.value.map(async (source) => {
@@ -37,38 +37,17 @@ const recommend = createCancellableFunction(
           return;
         if (signal.aborted)
           return;
-        await store.comicRecommendList(source);
+        await store.comicRecommendList(source, 1, undefined, signal);
       }),
     );
   },
 );
 
-// 首次进入本页，或启用源后首次返回时：仅加载尚未尝试过的源（失败过的不自动重试）
-onMountedOrActivated(async () => {
-  await subscribeStore.waitForLoaded(10000, false);
-  void recommend();
-});
+const search = useSourceSearch(comicSources, searchValue, recommend, {
+  list: (source, text, signal) => store.comicSearch(source, text, 1, signal),
+}, () => subscribeStore.waitForLoaded(10000, false));
 
-const search = createCancellableFunction(async (signal: AbortSignal) => {
-  const keyword = searchValue.value;
-  const t = displayStore.showToast();
-  if (!keyword) {
-    await recommend(true);
-    triggerRef(comicSources);
-  }
-  else {
-    await Promise.all(
-      comicSources.value.map(async (comicSources) => {
-        if (signal.aborted)
-          return;
-        await store.comicSearch(comicSources, keyword, 1);
-      }),
-    );
-  }
-  displayStore.closeToast(t);
-});
-
-const toPage = createCancellableFunction(
+const toPage = listAction(
   async (
     signal: AbortSignal,
     source: ComicSource,
@@ -86,10 +65,10 @@ const toPage = createCancellableFunction(
       : null;
     try {
       if (!searchValue.value) {
-        await store.comicRecommendList(source, pageNo, type);
+        await store.comicRecommendList(source, pageNo, type, signal);
       }
       else {
-        await store.comicSearch(source, searchValue.value, pageNo);
+        await store.comicSearch(source, searchValue.value, pageNo, signal);
       }
     }
     finally {
@@ -113,9 +92,12 @@ async function hisrotyToComic(comic: ComicHistory) {
     showToast('订阅源加载超时，请稍后重试');
     return;
   }
-  const ensured = await ensureSource(comic.comic.sourceId, 'comic');
-  if (!ensured.ok)
+  const ensured = await ensureSource(comic.comic.sourceId, 'comic', { silentMissing: true });
+  if (!ensured.ok) {
+    if (ensured.action !== 'cancelled')
+      await picker.value?.offer(comic.comic, comic.lastReadChapter);
     return;
+  }
   const source = ensured.source;
   if (!comic.comic.chapters?.length) {
     // 章节为空，获取章节
@@ -125,10 +107,9 @@ async function hisrotyToComic(comic: ComicHistory) {
       closeOnClick: true,
       closeOnClickOverlay: false,
     });
-    const detail = await store.comicDetail(source, comic.comic);
-    t.close();
+    const detail = await store.comicDetail(source, comic.comic, { silent: true }).catch(() => null).finally(() => t.close());
     if (!detail?.chapters?.length) {
-      showToast('章节列表为空');
+      await picker.value?.offer(comic.comic, comic.lastReadChapter, '获取目录失败，是否换源搜索？');
       return;
     }
     comic.comic = detail;
@@ -145,17 +126,17 @@ async function hisrotyToComic(comic: ComicHistory) {
   });
 }
 
-function clearHistory() {
+function clearHistory(id?: string, sourceId?: string) {
   showConfirmDialog({
     title: '提示',
-    message: '确定要清空历史记录吗？',
+    message: id ? '移除此条历史？已开启的历史同步会同步删除记录。' : '清空本分类历史？已开启的历史同步会同步删除记录。',
     confirmButtonText: '确定',
     cancelButtonText: '取消',
   }).then((confirm) => {
     if (confirm === 'confirm') {
-      comicShelfStore.clearComicHistory();
+      comicShelfStore.clearComicHistory(id, sourceId);
     }
-  });
+  }).catch(() => {});
 }
 
 async function openBaseUrl(source: ComicSource) {
@@ -168,6 +149,7 @@ async function openBaseUrl(source: ComicSource) {
 
 <template>
   <PlatformSwitch>
+    <ComicSourcePicker ref="picker" />
     <template #app>
       <AppComicList
         v-model:search-value="searchValue"

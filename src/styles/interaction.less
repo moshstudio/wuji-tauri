@@ -1,0 +1,95 @@
+// 悬停只用于定位相邻选项、确认主操作或提示删除。普通内容和表单保持静止。
+@media (hover: hover) and (pointer: fine) {
+  button.chapter:enabled:not([aria-current]):hover,
+  .episodes button:enabled:not([aria-current]):hover,
+  .van-popover--light .van-popover__action:not(.van-popover__action--disabled, :active):hover,
+  .van-action-sheet__item:not(.van-action-sheet__item--disabled, .van-action-sheet__item--loading, :active):hover,
+  .van-dropdown-item__option:not(.van-dropdown-item__option--active, .van-dropdown-item__option--disabled, :active):hover {
+    background-color: var(--media-hover);
+  }
+
+  .van-button--primary:not(.van-button--plain, .van-button--loading, .van-button--disabled,
+    .page-select *, :disabled, :active, [aria-pressed="true"], [aria-busy="true"]):hover::before {
+    opacity: .06;
+  }
+
+  button.remove:enabled:not([aria-busy="true"]):hover {
+    color: var(--van-danger-color);
+  }
+}
+
+.song-icon-leave-active { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .song-icon-enter-active { transition: transform 200ms cubic-bezier(.2, .9, .35, 1.4), opacity 140ms; }
+  .song-icon-enter-from { transform: scale(.7); opacity: .45; }
+}
+
+// 按下底色仅用于卡片和选项。播放控件、工具按钮和标签保持原有背景。
+:root :is(.media-card, .chapter, .mode-btn, .shelf-card .body, .episodes button,
+  .media-search-link):enabled:not([aria-busy="true"]):active,
+.active-bg-scale:not(:has(:is(button, .clickable, .van-haptics-feedback):active)):active {
+  background-color: var(--van-active-color);
+}
+
+.van-nav-bar__right:has(button):active {
+  opacity: 1;
+}
+
+:root :is(button.remove:enabled, .van-haptics-feedback.remove):active {
+  color: var(--van-danger-color);
+}
+
+// 持续状态由实际选择决定，不随鼠标经过改变。
+:root :is(.media-action, .eye, .controls .toggle, .toolbar button, .van-cell--clickable)[aria-pressed="true"],
+:root :is(.media-action, .sidebar button)[aria-expanded="true"],
+:root .van-dropdown-item__option--active {
+  background-color: var(--media-selected);
+  color: var(--van-primary-color);
+}
+
+:root :is(button.media-card.is-selected, .is-selected > button:first-child,
+  .chapter[aria-current], .tts-segments .active):enabled:active {
+  background-color: var(--media-selected-pressed);
+}
+
+:root :is(.episodes button[aria-current], .tts-start, .mode-btn[aria-pressed="true"]):enabled:active {
+  background-color: var(--media-solid-pressed);
+}
+
+:root .media-action:disabled {
+  color: var(--van-text-color-3);
+  opacity: .8;
+  cursor: not-allowed;
+}
+
+:root .van-button--disabled:not(.van-button--loading, .van-button--plain) {
+  --van-button-disabled-opacity: 1;
+  --van-button-default-color: var(--van-text-color-2);
+  --van-button-primary-color: var(--van-text-color-2);
+  --van-button-success-color: var(--van-text-color-2);
+  --van-button-warning-color: var(--van-text-color-2);
+  --van-button-danger-color: var(--van-text-color-2);
+  color: var(--van-text-color-2);
+  background-color: var(--van-border-color);
+  border-color: var(--van-border-color);
+}
+
+:root :is(button, [role="button"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], summary):focus-visible:not(.monaco-editor *, .xgplayer *) {
+  outline: 2px solid var(--van-primary-color);
+  outline-offset: -2px;
+}
+:root :is(.van-button:not(.van-button--default, .van-button--plain), .episodes button[aria-current],
+  .tts-start, .mode-btn[aria-pressed="true"], .poster-more, .viewer button):focus-visible {
+  outline-color: white;
+  outline-offset: -4px;
+}
+:root .controls .primary:focus-visible {
+  outline-color: var(--van-background-2);
+  outline-offset: -4px;
+}
+:root .van-form .van-field:has(.van-field__control:focus) {
+  box-shadow: inset 0 -2px var(--van-primary-color);
+}
+:root .van-search__content:focus-within {
+  box-shadow: inset 0 0 0 1px var(--van-primary-color);
+}

@@ -1,6 +1,5 @@
 import type { MonacoEditor } from '@guolao/vue-monaco-editor';
 import cryptoJsTypes from '@/components/codeEditor/monaco-types/monaco-crypto/index.d.ts.txt?raw';
-import domTypes from '@/components/codeEditor/monaco-types/monaco-dom/index.d.ts.txt?raw';
 import fetchDomTypes from '@/components/codeEditor/monaco-types/monaco-fetch-dom/index.d.ts.txt?raw';
 import fetchWebviewTypes from '@/components/codeEditor/monaco-types/monaco-fetch-webview/index.d.ts.txt?raw';
 import fetchTypes from '@/components/codeEditor/monaco-types/monaco-fetch/index.d.ts.txt?raw';
@@ -31,10 +30,6 @@ import uuidTypes from '@/components/codeEditor/monaco-types/monaco-uuid/index.d.
 import sourceExtensionTypes from '@/components/codeEditor/monaco-types/source-extension/index.d.ts.txt?raw';
 
 export function addCompletions(monaco: MonacoEditor) {
-  monaco.languages.typescript.javascriptDefaults.addExtraLib(
-    domTypes,
-    'ts:dom.d.ts',
-  );
   monaco.languages.typescript.javascriptDefaults.addExtraLib(
     lodashTypes,
     'node_modules/@types/lodash/index.d.ts',
@@ -269,7 +264,8 @@ export function addCompletions(monaco: MonacoEditor) {
   monaco.languages.typescript.javascriptDefaults.setCompilerOptions({
     allowNonTsExtensions: true,
     target: monaco.languages.typescript.ScriptTarget.ESNext,
-    lib: ['esnext'],
+    // 使用本地 TypeScript worker 内置标准库，避免重复打包 lib.dom.d.ts。
+    lib: ['lib.esnext.d.ts', 'lib.dom.d.ts'],
     allowJs: true,
     typeRoots: ['node_modules/@types'],
   });

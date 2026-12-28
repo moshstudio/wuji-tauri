@@ -1,40 +1,31 @@
 <script setup lang="ts">
-import type { SongInfo, SongShelf } from '@wuji-tauri/source-extension';
-import { Icon } from '@iconify/vue';
-import { joinSongArtists, LoadImage, MoreOptionsSheet, SongSelectShelfSheet, WSongCard } from '@wuji-tauri/components';
-import { SongPlayMode } from '@wuji-tauri/source-extension';
+import { joinSongArtists, LoadImage, PlayPauseButton } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import TrackSkipButton from '@/components/songbar/TrackSkipButton.vue';
 import { router } from '@/router';
 import { useDisplayStore, useSongShelfStore, useSongStore } from '@/store';
 import { transTime } from '@/utils';
+import PlayModeButton from './PlayModeButton.vue';
 import VolumeControl from './VolumeControl.vue';
 
 const songStore = useSongStore();
-const displayStore = useDisplayStore();
 const shelfStore = useSongShelfStore();
 const { playingSong, audioVolume } = storeToRefs(songStore);
-const { showSongPlayingList } = storeToRefs(displayStore);
+const { showSongPlayingList } = storeToRefs(useDisplayStore());
+const liked = computed(() => shelfStore.songInLikeShelf(playingSong.value));
+const dragging = ref<number>();
 
-const moreOptions = ref(false);
-const moreOptionsSong = ref<SongInfo>();
-const showAddToShelfSheet = ref(false);
-
-function showMoreOptions(song: SongInfo) {
-  moreOptionsSong.value = song;
-  moreOptions.value = true;
-}
-
-function songAddToShelf(song: SongInfo, shelf: SongShelf) {
-  shelfStore.addSongToShelf(song, shelf.playlist.id);
+function seek(value: number) {
+  dragging.value = undefined;
+  if (songStore.audioDuration > 0)
+    songStore.seek(Math.min(value, songStore.audioDuration));
 }
 </script>
 
 <template>
-  <div
-    class="z-[1000] flex h-[80px] select-none flex-nowrap items-center justify-between border-t-[1px] bg-[--van-background] px-4 py-2"
-  >
-    <div class="flex shrink-0 gap-4">
+  <div class="desktop-bar">
+    <button class="track" aria-label="打开音乐播放页" @click="router.push({ name: 'SongPlayView' })">
       <LoadImage
         :width="50"
         :height="50"
@@ -42,199 +33,75 @@ function songAddToShelf(song: SongInfo, shelf: SongShelf) {
         fit="cover"
         :src="playingSong?.picUrl || ''"
         :headers="playingSong?.picHeaders"
-        class="active-bg-scale"
-        @click="
-          () => {
-            router.push({ name: 'SongPlayView' });
-          }
-        "
+        class="shrink-0"
       >
         <template #loading>
-          <Icon icon="pepicons-pop:music-note-double" width="25" height="25" />
+          <van-icon name="music-o" size="25" />
         </template>
         <template #error>
-          <Icon icon="pepicons-pop:music-note-double" width="25" height="25" />
+          <van-icon name="music-o" size="25" />
         </template>
       </LoadImage>
-      <div class="flex w-[140px] flex-col justify-center">
-        <span
-          v-if="playingSong"
-          class="truncate text-base text-[--van-text-color]"
+      <span v-if="playingSong?.id" class="min-w-0 text-left">
+        <strong class="media-title block truncate">{{ playingSong.name }}</strong>
+        <span class="mt-1 block truncate text-xs text-[--van-text-color-2]">{{ joinSongArtists(playingSong.artists) }}</span>
+      </span>
+    </button>
+    <div class="min-w-0">
+      <div class="transport">
+        <button
+          :disabled="!playingSong?.id" :aria-label="liked ? '取消喜欢' : '喜欢'" :aria-pressed="liked"
+          @click="liked ? shelfStore.removeSongFromShelf(playingSong) : shelfStore.addSongToShelf(playingSong)"
         >
-          {{ playingSong.name }}
-        </span>
-        <span v-if="playingSong" class="truncate text-sm text-gray-500">
-          {{ joinSongArtists(playingSong.artists) }}
-        </span>
+          <Transition name="song-icon">
+            <van-icon :key="Number(liked)" :name="liked ? 'like' : 'like-o'" size="22" :color="liked ? 'var(--van-danger-color)' : undefined" />
+          </Transition>
+        </button>
+        <TrackSkipButton previous />
+        <PlayPauseButton
+          class="primary" circle :size="38" :disabled="!playingSong?.id" :loading="songStore.preparingSong"
+          :is-playing="songStore.isPlaying" :play="() => songStore.onPlay()" :pause="() => songStore.onPause()"
+        />
+        <TrackSkipButton />
+        <PlayModeButton />
+      </div>
+      <div class="flex items-center gap-4 pt-1 text-xs tabular-nums text-[--van-text-color-2]">
+        <span>{{ transTime(dragging ?? songStore.audioCurrent) }}</span>
+        <van-slider
+          class="min-w-0 flex-1" aria-label="播放进度" :model-value="dragging ?? songStore.audioCurrent"
+          :min="0" :max="songStore.audioDuration || 1" :disabled="!songStore.audioDuration" button-size="12px"
+          @update:model-value="value => dragging = value" @change="seek" @drag-end="dragging = undefined"
+        />
+        <span>{{ transTime(songStore.audioDuration) }}</span>
       </div>
     </div>
-    <div class="flex h-[80px] grow flex-col items-center justify-center">
-      <div class="mb-1 flex items-center justify-center gap-4">
-        <div class="clickable">
-          <Icon
-            v-if="shelfStore.songInLikeShelf(songStore.playingSong)"
-            icon="weui:like-filled"
-            width="22px"
-            height="22px"
-            class="van-haptics-feedback cursor-pointer text-red-600"
-            @click="() => shelfStore.removeSongFromShelf(songStore.playingSong)"
-          />
-          <Icon
-            v-else
-            icon="weui:like-outlined"
-            width="22px"
-            height="22px"
-            class="van-haptics-feedback cursor-pointer text-[--van-text-color]"
-            @click="() => shelfStore.addSongToShelf(songStore.playingSong)"
-          />
-        </div>
-        <Icon
-          icon="ion:play-skip-back"
-          width="22px"
-          height="22px"
-          class="van-haptics-feedback cursor-pointer text-[--van-text-color]"
-          @click="() => songStore.prevSong()"
-        />
-        <div label="playButton">
-          <transition name="transform" mode="out-in">
-            <Icon
-              v-if="songStore.isPlaying"
-              icon="ion:pause-circle"
-              width="40px"
-              height="40px"
-              class="van-haptics-feedback cursor-pointer text-[#fc3d4a] hover:scale-105"
-              @click="() => songStore.onPause()"
-            />
-            <Icon
-              v-else
-              icon="ion:play-circle"
-              width="40px"
-              height="40px"
-              class="van-haptics-feedback cursor-pointer text-[#fc3d4a] hover:scale-105"
-              @click="() => songStore.onPlay()"
-            />
-          </transition>
-        </div>
-
-        <Icon
-          icon="ion:play-skip-forward"
-          width="22px"
-          height="22px"
-          class="van-haptics-feedback cursor-pointer text-[--van-text-color]"
-          @click="() => songStore.nextSong()"
-        />
-        <div label="playMode">
-          <Icon
-            v-if="songStore.playMode === SongPlayMode.list"
-            icon="fluent-mdl2:repeat-all"
-            width="18"
-            height="18"
-            class="van-haptics-feedback cursor-pointer text-gray-400 hover:text-[--van-text-color]"
-            @click="songStore.playMode = SongPlayMode.single"
-          />
-          <Icon
-            v-else-if="songStore.playMode === SongPlayMode.single"
-            icon="fluent-mdl2:repeat-one"
-            width="18"
-            height="18"
-            class="van-haptics-feedback cursor-pointer text-gray-400 hover:text-[--van-text-color]"
-            @click="songStore.playMode = SongPlayMode.random"
-          />
-          <Icon
-            v-else
-            icon="lets-icons:sort-random-light"
-            width="18"
-            height="18"
-            class="van-haptics-feedback cursor-pointer text-gray-400 hover:text-[--van-text-color]"
-            @click="songStore.playMode = SongPlayMode.list"
-          />
-        </div>
-      </div>
-      <div class="flex items-center gap-4">
-        <span class="text-xs text-gray-400">
-          {{ transTime(songStore.audioCurrent) }}
-        </span>
-        <div class="w-[200px]">
-          <van-slider
-            v-model="songStore.audioCurrent"
-            :min="0"
-            :max="songStore.audioDuration"
-            button-size="12px"
-            @change="(value) => songStore.seek(value)"
-          />
-        </div>
-
-        <span class="text-xs text-gray-400">
-          {{ transTime(songStore.audioDuration) }}
-        </span>
-      </div>
-    </div>
-    <div class="flex w-[120px] shrink-0 justify-end gap-4">
+    <div class="flex items-center justify-end gap-2">
       <VolumeControl v-model="audioVolume" />
-      <Icon
-        icon="iconamoon:playlist-fill"
-        width="22px"
-        height="22px"
-        class="van-haptics-feedback cursor-pointer text-gray-400 hover:text-[--van-text-color]"
-        @click="() => (showSongPlayingList = !showSongPlayingList)"
-      />
+      <button aria-label="播放队列" :aria-expanded="showSongPlayingList" @click="showSongPlayingList = !showSongPlayingList">
+        <van-icon name="bars" size="24" />
+      </button>
     </div>
-    <van-popup
-      v-model:show="showSongPlayingList"
-      close-on-popstate
-      position="right"
-      :style="{ width: '200px', height: '100%' }"
-    >
-      <div class="flex flex-col gap-2 overflow-y-auto overflow-x-hidden p-2">
-        <template v-for="p in songStore.playingPlaylist" :key="p.id">
-          <WSongCard
-            :song="p"
-            :is-playing="songStore.isPlaying"
-            :is-playing-song="p.id === songStore.playingSong?.id"
-            :play="() => songStore.setPlayingList(songStore.playlist, p)"
-            :pause="() => songStore.onPause()"
-            :in-like-shelf="shelfStore.songInLikeShelf(p)"
-            :add-to-like-shelf="shelfStore.addSongToShelf"
-            :remove-from-like-shelf="shelfStore.removeSongFromShelf"
-            :show-more-options="showMoreOptions"
-          />
-        </template>
-      </div>
-    </van-popup>
-    <MoreOptionsSheet
-      v-model="moreOptions"
-      :actions="[
-        {
-          name: '添加到收藏夹',
-          color: '#1989fa',
-          callback: () => {
-            moreOptions = false;
-            showAddToShelfSheet = true;
-          },
-        },
-      ]"
-    />
-    <SongSelectShelfSheet
-      v-if="moreOptionsSong"
-      v-model:show="showAddToShelfSheet"
-      :song="moreOptionsSong"
-      :shelfs="shelfStore.songCreateShelf"
-      :add-to-shelf="songAddToShelf"
-    />
   </div>
 </template>
 
-<style scoped lang="less">
-.transform-enter-active,
-.transform-leave-active {
-  transition: all 0.05s linear;
+<style scoped>
+.desktop-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(250px, 36%) minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  height: 80px;
+  padding-inline: var(--media-gutter);
+  border-top: 1px solid var(--van-border-color);
+  background: var(--van-background-2);
+  color: var(--van-text-color);
+  user-select: none;
+  z-index: 1000;
 }
-
-.transform-enter-from {
-  transform: rotateZ(45deg);
-}
-
-.transform-leave-to {
-  transform: rotateZ(-45deg);
-}
+.track, .transport { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.track { max-width: 280px; }
+.transport { justify-content: center; gap: 8px; }
+.desktop-bar button:not(.track) { display: grid; place-items: center; width: 36px; height: 40px; }
+.desktop-bar .primary { color: var(--van-primary-color); }
+.desktop-bar button:disabled:not([aria-busy="true"]) { opacity: .5; }
 </style>

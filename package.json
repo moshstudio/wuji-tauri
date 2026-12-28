@@ -1,11 +1,12 @@
 {
   "name": "wuji-app",
   "type": "module",
-  "version": "0.2.11",
+  "version": "0.3.0",
   "private": true,
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "typecheck": "vue-tsc --noEmit",
     "preview": "vite preview",
     "tauri": "dotenv -e .env -- tauri",
     "tauri:build": "dotenv -e .env -- tauri build",
@@ -13,7 +14,8 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "eslint . --fix",
-    "test:cloud-sync": "pnpm --filter @wuji-tauri/sync test && tsx --tsconfig tsconfig.json --test src/utils/subscribeSourceUpdate.test.ts",
+    "test": "pnpm test:cloud-sync && tsx --tsconfig tsconfig.json --test src/hooks/useBackHistory.test.ts src/utils/homeRecommend.test.ts src/utils/edge-tts/protocol.test.ts src/utils/reliability.test.ts src/utils/experience.test.ts src/utils/performance.test.ts src/utils/discovery.test.ts src/utils/mediaExperience.test.ts src/utils/songPlayback.test.ts src/utils/shelf.test.ts",
+    "test:cloud-sync": "pnpm --filter @wuji-tauri/sync test && tsx --tsconfig tsconfig.json --test src/utils/subscribeSourceUpdate.test.ts src/store/syncEngine.test.ts",
     "docs:sync-e2e": "echo See ../wuji-server/docs/CLOUD_SYNC_LOCAL_E2E.md"
   },
   "dependencies": {

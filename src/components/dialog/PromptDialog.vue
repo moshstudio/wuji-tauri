@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import type { FieldType } from 'vant';
+import type { FieldInstance, FieldType } from 'vant';
 import { Field } from 'vant';
-import { onMounted, ref } from 'vue';
-import { sleep } from '@/utils';
+import { onMounted, onUnmounted, ref } from 'vue';
 
 defineProps<{
   modelValue: string;
@@ -11,35 +10,31 @@ defineProps<{
   formatter?: (value: string) => string;
 }>();
 
-const emit = defineEmits(['update:modelValue', 'enter']);
+const emit = defineEmits(['update:modelValue', 'enter', 'cancel', 'dismiss']);
+const inputRef = ref<FieldInstance>();
 
-const inputRef = ref<HTMLInputElement>();
-onMounted(async () => {
-  await sleep(200);
-  inputRef.value?.focus();
-});
+// Vant 在弹窗挂载后会先聚焦外层容器。
+onMounted(() => requestAnimationFrame(() => inputRef.value?.focus()));
+onUnmounted(() => emit('dismiss'));
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing)
+    return;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    emit('enter');
+  }
+  else if (event.key === 'Escape') {
+    emit('cancel');
+  }
+}
 </script>
 
 <template>
-  <div class="prompt-dialog-content">
-    <Field
-      ref="inputRef"
-      :model-value="modelValue"
-      :placeholder="placeholder"
-      :type="inputType"
-      :formatter="formatter"
-      class="prompt-input"
-      @update:model-value="emit('update:modelValue', $event)"
-      @keydown.enter="emit('enter')"
-    />
-  </div>
+  <Field
+    ref="inputRef" class="entry-field" clearable :border="false"
+    :model-value="modelValue" :placeholder="placeholder" :aria-label="placeholder || '输入内容'"
+    :type="inputType" :formatter="formatter"
+    @update:model-value="emit('update:modelValue', $event)" @keydown="onKeydown"
+  />
 </template>
-
-<style scoped>
-.prompt-dialog-content {
-  padding: 4px;
-}
-.prompt-input {
-  margin-top: 2px;
-}
-</style>

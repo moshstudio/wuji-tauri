@@ -1,0 +1,470 @@
+/* 共用尺寸。颜色在使用处读取 Vant 变量，跟随当前 ConfigProvider 的主题。 */
+:root {
+  --media-gutter: clamp(16px, 2.5vw, 32px);
+  --media-gap: clamp(16px, 2vw, 24px);
+  --media-space: clamp(12px, 1.5vw, 16px);
+  --media-inset: var(--media-space);
+  --media-book-width: 80px;
+  --media-book-height: 100px;
+  --media-radius: 8px;
+  --media-cover-radius: 5px;
+  --media-page-title-size: 18px;
+  --media-title-size: 16px;
+  --media-item-size: 15px;
+  --media-caption-size: 14px;
+  --media-label-size: 13px;
+  --media-meta-size: 12px;
+  --media-row-size: 15px;
+  --media-row-height: 48px;
+  --media-header-height: 56px;
+  --media-control-height: 36px;
+  --media-control-size: 14px;
+  --media-control-inset: 8px;
+}
+
+@media (max-width: 359px) {
+  :root {
+    --media-gutter: 12px;
+    --media-inset: 8px;
+  }
+}
+
+@media (min-width: 960px) {
+  :root {
+    --media-page-title-size: 20px;
+    --media-title-size: 17px;
+    --media-item-size: 16px;
+    --media-caption-size: 15px;
+  }
+}
+
+.media-page,
+.media-sheet,
+.media-form-dialog,
+.reader-heading {
+  --van-button-radius: var(--media-cover-radius);
+  --van-button-normal-font-size: var(--media-row-size);
+  --van-button-small-font-size: var(--media-control-size);
+  --van-button-small-height: var(--media-control-height);
+  --van-button-small-padding: 0 10px;
+  --van-button-mini-font-size: var(--media-label-size);
+  --van-button-mini-height: 32px;
+  --van-button-mini-padding: 0 8px;
+  --van-switch-size: 20px;
+  --van-cell-label-font-size: var(--media-label-size);
+  --van-cell-label-line-height: 20px;
+  --van-cell-label-margin-top: 4px;
+}
+
+.media-page {
+  --van-nav-bar-height: var(--media-header-height);
+  --van-nav-bar-arrow-size: 18px;
+  --van-nav-bar-title-font-size: var(--media-page-title-size);
+  --van-tab-font-size: var(--media-row-size);
+  --van-tab-active-text-color: var(--van-text-color);
+  --van-tab-text-color: var(--van-text-color-2);
+  --van-tabs-line-height: 46px;
+  --van-tabs-bottom-bar-width: 20px;
+  --van-tabs-bottom-bar-height: 2px;
+  --van-tabs-bottom-bar-color: var(--van-primary-color);
+  min-width: 0;
+  background: var(--van-background-2);
+  color: var(--van-text-color);
+}
+
+.media-page > .van-nav-bar {
+  flex-shrink: 0;
+}
+
+.media-page .van-nav-bar__title {
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.media-page-title {
+  font-size: var(--media-page-title-size);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.media-title {
+  font-size: var(--media-title-size);
+  font-weight: 600;
+  line-height: 24px;
+}
+
+/* 重复出现的任务、订阅包和源名称比上方分区标题轻一级。 */
+.media-item-title,
+.source-sections .van-collapse-item__title {
+  font-size: var(--media-item-size);
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.media-count {
+  font-size: var(--media-label-size);
+  font-weight: 400;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--van-text-color-2);
+}
+
+.media-tab[aria-pressed="true"] .media-count,
+.van-tab--active .media-count {
+  color: var(--van-primary-color);
+}
+
+.media-card-title {
+  font-size: var(--media-caption-size);
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.media-card-title:is([data-kind="book"], [data-kind="comic"]) {
+  font-size: var(--media-item-size);
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.media-card {
+  background-color: var(--van-background-2);
+  border-radius: var(--media-radius);
+  color: var(--van-text-color);
+}
+
+.media-card.is-selected {
+  background-color: var(--media-selected);
+  outline: 1px solid var(--van-primary-color);
+  outline-offset: -1px;
+}
+
+/* 图标和文字按钮共用点击区域尺寸。 */
+.media-action,
+.media-tool {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--media-control-height);
+  min-height: var(--media-control-height);
+  padding: 6px var(--media-control-inset);
+  border-radius: var(--media-cover-radius);
+  font-size: var(--media-control-size);
+  line-height: 20px;
+}
+
+.media-action {
+  color: var(--van-primary-color);
+}
+
+.media-page .van-search {
+  --van-cell-font-size: var(--media-control-size);
+  --van-field-placeholder-text-color: var(--van-text-color-3);
+  --van-search-padding: 0;
+  --van-search-background: transparent;
+  --van-search-content-background: var(--media-search-background, var(--media-field));
+  --van-search-input-height: var(--media-control-height);
+  min-width: 0;
+}
+
+.media-page .van-search__content,
+.media-search-link {
+  border-radius: var(--media-radius);
+}
+
+.media-tab {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--van-tabs-line-height);
+  padding-inline: var(--media-control-inset);
+  line-height: 22px;
+  font-size: var(--van-tab-font-size);
+  color: var(--van-tab-text-color);
+}
+
+.media-tab[aria-pressed="true"] {
+  font-weight: 600;
+  color: var(--van-tab-active-text-color);
+}
+
+.media-tab[aria-pressed="true"]::after {
+  position: absolute;
+  bottom: 0;
+  width: var(--van-tabs-bottom-bar-width);
+  height: var(--van-tabs-bottom-bar-height);
+  background: var(--van-tabs-bottom-bar-color);
+  border-radius: 2px;
+  content: '';
+}
+
+/* 与两端音乐页吸顶标签的 offset-top 一致。 */
+.source-header {
+  z-index: 100;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: var(--media-header-height);
+  padding: 0 var(--media-gutter);
+  border-bottom: 1px solid var(--van-border-color);
+  background: var(--van-background-2);
+}
+
+.source-header .van-search__content,
+.source-header .van-search__field {
+  min-width: 0;
+}
+
+.media-page .song-source {
+  padding: var(--media-gap) var(--media-gutter);
+}
+
+.source-sections {
+  --van-collapse-item-content-padding: 0 0 var(--media-space);
+  --van-collapse-item-content-text-color: var(--van-text-color);
+  padding: 0 var(--media-gutter) var(--media-gap);
+}
+
+.source-sections .van-collapse-item {
+  border-bottom: 1px solid var(--van-border-color);
+}
+
+.source-sections .van-collapse-item--border::after,
+.source-sections .van-collapse-item__title::after {
+  display: none;
+}
+
+/* 清空按钮出现时保持单行高度，长源名仍可换行。 */
+.source-sections .van-collapse-item__title {
+  --van-cell-line-height: 22px;
+  align-items: center;
+  min-height: var(--media-row-height);
+  padding: 6px 0;
+}
+
+.source-sections .van-collapse-item__title .van-cell__right-icon {
+  width: var(--van-cell-line-height);
+  text-align: center;
+}
+
+.source-sections .van-collapse-item__title .van-cell__title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.source-sections .van-collapse-item__title--expanded .van-cell__right-icon {
+  color: var(--van-primary-color);
+}
+
+.source-sections .media-grid:is([data-grid="photo"], [data-grid="video"]) {
+  padding-top: 8px;
+}
+
+.media-page .van-back-top .van-icon-arrow-up {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--van-text-color);
+  background: var(--van-background-2);
+  border: 1px solid var(--media-outline);
+  border-radius: 50%;
+}
+
+.media-selection-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-around;
+  gap: 4px;
+  padding: 8px;
+  border-top: 1px solid var(--van-border-color);
+  background: var(--van-background-2);
+  font-size: var(--media-control-size);
+  line-height: 20px;
+}
+
+.media-selection-bar button {
+  min-height: var(--media-control-height);
+  padding: 6px;
+}
+
+.shelf-viewport {
+  overflow-anchor: none;
+  padding-inline: var(--media-gutter);
+}
+
+.poster-more {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: var(--media-control-height);
+  height: var(--media-control-height);
+  background: #15192099;
+  color: white;
+  border-radius: 50%;
+}
+
+.media-grid[data-grid="song"] > *,
+.source-sections .source-work {
+  padding: 12px 0;
+}
+
+.poster-info {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  height: var(--media-caption-height);
+  gap: 5px;
+  padding: 8px 0;
+  font-size: var(--media-meta-size);
+  line-height: 16px;
+  color: var(--van-text-color-2);
+}
+
+.poster-info .media-tab[aria-pressed="true"] .media-count,
+.van-tab--active .media-count {
+  color: var(--van-primary-color);
+}
+
+.media-card-title {
+  color: var(--van-text-color);
+}
+
+.media-grid > * {
+  min-width: 0;
+}
+
+.source-sections .source-work {
+  gap: var(--media-space);
+}
+
+.source-sections .source-work p + p {
+  color: var(--van-text-color-2);
+  line-height: 18px;
+}
+
+.source-sections .source-work p:last-child {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.source-sections .van-tabs__nav--line {
+  padding-inline: 0;
+}
+
+/* 设置、会员与同步页共享的分组与表单。 */
+.media-page .van-form {
+  --van-field-placeholder-text-color: var(--van-text-color-3);
+}
+
+.media-page .van-cell-group,
+.media-page .van-form,
+.media-options,
+.media-sheet,
+.media-form-dialog {
+  --van-cell-vertical-padding: 12px;
+  --van-cell-font-size: var(--media-row-size);
+}
+
+.media-sheet {
+  --van-action-sheet-header-height: var(--media-row-height);
+  --van-action-sheet-header-font-size: var(--media-title-size);
+  --van-action-sheet-item-font-size: var(--media-row-size);
+  --van-action-sheet-description-font-size: var(--media-label-size);
+}
+
+.media-options {
+  --van-cell-horizontal-padding: 0;
+  --van-cell-label-color: var(--van-text-color-2);
+  --van-cell-value-color: var(--van-text-color-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--media-gap);
+  max-width: 760px;
+  margin: auto;
+}
+
+.media-options .van-cell-group {
+  overflow: hidden;
+  border-block: 1px solid var(--van-border-color);
+}
+
+.media-options .van-cell::after { inset-inline: 0; }
+.media-options .van-cell-group::after { border: 0; }
+.media-options .van-cell__title { min-width: 0; overflow-wrap: anywhere; }
+.media-options .van-cell__value:empty { display: none; }
+
+.media-options .option-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  color: var(--van-text-color);
+  font-size: var(--media-title-size);
+  font-weight: 600;
+}
+
+.media-options .type-list {
+  display: grid;
+  column-gap: var(--media-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
+
+.media-options .type-list .van-cell { align-items: center; }
+
+.media-sheet.van-popup--center {
+  width: min(480px, calc(100% - 32px));
+}
+
+.reader-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  gap: 4px;
+  padding-block: 8px;
+}
+
+.reader-choice-grid > * {
+  height: var(--media-row-height);
+}
+
+.media-sheet.van-popup--bottom {
+  width: min(100%, 520px);
+  margin-inline: auto;
+  inset-inline: 0;
+  max-height: 85%;
+  max-height: 85dvh;
+}
+
+.media-form-dialog.van-dialog {
+  width: min(400px, calc(100% - 32px));
+  border-radius: 16px;
+}
+
+.media-form-dialog .van-dialog__confirm { color: var(--van-primary-color); }
+
+.media-form-dialog .van-dialog__content {
+  max-height: 60vh;
+  max-height: 60dvh;
+  overflow-y: auto;
+}
+
+.media-form-dialog .entry-field {
+  --van-cell-background: var(--media-field);
+  --van-cell-horizontal-padding: 12px;
+  border-radius: var(--media-radius);
+  text-align: left;
+}
+
+.media-form-dialog .entry-field:focus-within {
+  box-shadow: inset 0 0 0 1px var(--van-primary-color);
+}

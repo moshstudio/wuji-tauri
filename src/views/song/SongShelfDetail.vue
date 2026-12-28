@@ -1,204 +1,320 @@
 <script setup lang="ts">
-import type { SongInfo, SongShelf } from '@wuji-tauri/source-extension';
-import {
-  MoreOptionsSheet,
-  SongSelectShelfSheet,
-} from '@wuji-tauri/components';
-import { SongShelfType } from '@wuji-tauri/source-extension';
-import { showFailToast, showLoadingToast } from 'vant';
-import { ref, watch } from 'vue';
-import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
-import AppSongShelfDetail from '@/layouts/app/song/SongShelfDetail.vue';
-import DesktopSongShelfDetail from '@/layouts/desktop/song/SongShelfDetail.vue';
-import { useDownloadStore, useSongShelfStore, useSongStore, useStore, useSubscribeSourceStore } from '@/store';
+import type { PlaylistInfo, SongInfo, SongShelf } from '@wuji-tauri/source-extension';
+import type { ActionSheetAction } from 'vant';
+import { LoadImage, SongTitle } from '@wuji-tauri/components';
+import { SongShelfType } from '@wuji-tauri/source-extension/enums';
+import { cloneDeep, shuffle } from 'lodash';
+import { showConfirmDialog, showFailToast, showToast } from 'vant';
+import { computed, onDeactivated, ref, shallowRef, watch } from 'vue';
+import ContentState from '@/components/ContentState.vue';
+import MediaSkeleton from '@/components/grid/MediaSkeleton.vue';
+import MNavBar from '@/components/header/MNavBar.vue';
+import MPagination from '@/components/pagination/MPagination.vue';
+import WindowGrid from '@/components/shelf/WindowGrid.vue';
+import MSongBar from '@/components/songbar/MSongBar.vue';
+import WSongBar from '@/components/songbar/WSongBar.vue';
+import { useAndroidOverlayBack } from '@/composables/useAndroidOverlayBack';
+import { router } from '@/router';
+import { useDisplayStore, useDownloadStore, useSongCacheStore, useSongShelfStore, useSongStore, useStore, useSubscribeSourceStore } from '@/store';
+import { mediaKey, sameMedia } from '@/utils/shelfIdentity';
+import { playlistPage, resolveSongShelf, songRows } from '@/utils/songShelf';
 import { ensureSource } from '@/utils/sourceAccess';
 
-const props = defineProps({
-  shelfId: String,
+const props = defineProps<{ shelfId: string; sourceId?: string }>();
+const store = useStore();
+const player = useSongStore();
+const display = useDisplayStore();
+const shelves = useSongShelfStore();
+const downloads = useDownloadStore();
+const subscriptions = useSubscribeSourceStore();
+
+const shelf = computed(() => resolveSongShelf([shelves.songLikeShelf, ...shelves.songCreateShelf, ...shelves.songPlaylistShelf], props.shelfId, props.sourceId));
+const local = computed(() => shelf.value?.type !== SongShelfType.playlist);
+const page = ref<PlaylistInfo>();
+const playlist = computed(() => page.value || shelf.value?.playlist);
+const total = computed(() => Number(playlist.value?.list?.totalPage || playlist.value?.totalPage || 1));
+const search = ref('');
+const rows = computed(() => songRows(playlist.value?.list?.list || [], search.value));
+const grid = ref<{ reset: () => void }>();
+const editing = ref(false);
+const selected = ref(new Set<string>());
+const picked = computed(() => rows.value.filter(row => selected.value.has(row.key)).map(row => row.song));
+const busy = ref(false);
+const loading = ref(false);
+const menu = ref(false);
+const menuTitle = ref('');
+const actions = shallowRef<ActionSheetAction[]>([]);
+const liked = computed(() => new Set(shelves.songLikeShelf.playlist.list?.list.map(mediaKey)));
+let request = 0;
+
+function exit() {
+  editing.value = false;
+  selected.value.clear();
+}
+function reset() {
+  request++;
+  loading.value = false;
+  menu.value = false;
+  page.value = undefined;
+  search.value = '';
+  exit();
+}
+useAndroidOverlayBack(editing, exit);
+useAndroidOverlayBack(menu);
+watch(shelf, reset, { immediate: true });
+watch([search, page, shelf], () => {
+  selected.value.clear();
+  grid.value?.reset();
+});
+onDeactivated(() => {
+  request++;
+  loading.value = menu.value = false;
+  exit();
 });
 
-const store = useStore();
-const songStore = useSongStore();
-const shelfStore = useSongShelfStore();
-const downloadStore = useDownloadStore();
-const subscribeStore = useSubscribeSourceStore();
-
-const shelf = ref<SongShelf>();
-const moreOptions = ref(false);
-const moreOptionsShelf = ref<SongShelf>();
-const moreOptionsSong = ref<SongInfo>();
-const showAddToShelfSheet = ref(false);
-
-async function toPage(shelf: SongShelf, pageNo: number) {
-  const sourceId = shelf.playlist.sourceId;
-  const loaded = await subscribeStore.waitForLoaded();
-  if (!loaded) {
-    showFailToast('订阅源加载超时，请稍后重试');
+async function toPage(number: number) {
+  const current = shelf.value;
+  if (!current || local.value || number < 1 || number > total.value)
     return;
+  const token = ++request;
+  loading.value = true;
+  try {
+    const loaded = await subscriptions.waitForLoaded();
+    if (token !== request)
+      return;
+    if (!loaded)
+      throw new Error('timeout');
+    const ensured = await ensureSource(current.playlist.sourceId, 'song');
+    if (!ensured.ok || token !== request)
+      return;
+    const detail = await store.songPlaylistDetail(ensured.source, cloneDeep(current.playlist), number, { silent: true });
+    if (token !== request)
+      return;
+    const next = playlistPage(current.playlist, detail, number);
+    if (!next)
+      throw new Error('empty');
+    page.value = next;
+    exit();
   }
-  const ensured = await ensureSource(sourceId, 'song');
-  if (!ensured.ok)
-    return;
-  const source = ensured.source;
-  const t = showLoadingToast({
-    duration: 0,
-    closeOnClick: true,
-    closeOnClickOverlay: false,
-  });
-  await store.songPlaylistDetail(source, shelf.playlist, pageNo, { silent: true });
-  t.close();
+  catch {
+    if (token === request)
+      showFailToast('加载失败，请检查音源或重试');
+  }
+  finally {
+    if (token === request)
+      loading.value = false;
+  }
 }
-async function playAll(shelf: SongShelf) {
-  if (!shelf.playlist) {
+
+async function playAll(random = false) {
+  if (!playlist.value || busy.value)
     return;
-  }
-  if (
-    shelf.type === SongShelfType.like
-    || shelf.type === SongShelfType.create
-  ) {
-    if (shelf.playlist.list?.list.length) {
-      const list = shelf.playlist.list!.list;
-      await songStore.setPlayingList(list, list[0]);
+  busy.value = true;
+  try {
+    if (!local.value && !search.value && !random) {
+      await store.songPlaylistPlayAll(playlist.value);
+      return;
     }
+    const songs = rows.value.map(r => r.song);
+    const list = random ? shuffle(songs) : songs;
+    if (list.length)
+      await player.setPlayingList(list, list[0]);
+  }
+  catch {
+    showFailToast('播放失败，请检查音源');
+  }
+  finally {
+    busy.value = false;
+  }
+}
+function clickSong(song: SongInfo) {
+  if (editing.value) {
+    const key = mediaKey(song);
+    if (selected.value.has(key))
+      selected.value.delete(key);
+    else selected.value.add(key);
+  }
+  else if (player.isPlaying && sameMedia(song, player.playingSong)) {
+    player.onPause();
   }
   else {
-    const t = showLoadingToast({
-      message: '加载中',
-      duration: 0,
-      closeOnClick: true,
-      closeOnClickOverlay: false,
-    });
-    await store.songPlaylistPlayAll(shelf.playlist);
-    t.close();
+    player.setPlayingList(rows.value.map(r => r.song), song);
   }
 }
-
-async function downloadAll(shelf: SongShelf) {
-  const source = store.getSongSource(shelf.playlist.sourceId);
-  downloadStore.startMusicPlaylistDownload(shelf.playlist, source);
+function select(invert: boolean) {
+  selected.value = new Set(rows.value.filter(r => !invert || !selected.value.has(r.key)).map(r => r.key));
 }
 
-async function downloadSong(song: SongInfo) {
+async function downloadSong(original: SongInfo) {
+  const song = await player.resolveDownloadSong(original);
+  if (!song)
+    return showFailToast('当前音源仅提供试听，请先切换音源');
   const source = store.getSongSource(song.sourceId);
-  if (!source) {
-    showFailToast('找不到音源');
+  if (!source)
+    return showFailToast('找不到音源');
+  const cached = await useSongCacheStore().getCachedSongFile(song);
+  const url = cached ? '' : await player.getSongPlayUrl(song, { switchSource: false });
+  if (cached || url)
+    await downloads.startMusicDownload(song, source, url || '', song.playHeaders);
+  else
+    showFailToast('未获取到歌曲下载地址');
+}
+function downloadAll() {
+  if (!playlist.value)
     return;
-  }
-  const playUrl = await songStore.getSongPlayUrl(song);
-  if (!playUrl)
+  const source = local.value ? undefined : store.getSongSource(playlist.value.sourceId);
+  if (!local.value && !source)
+    return showFailToast('找不到音源');
+  downloads.startMusicPlaylistDownload(playlist.value, source);
+}
+
+async function remove(s: SongShelf, songs: SongInfo[]) {
+  const ok = await showConfirmDialog({
+    title: `从「${s.playlist.name}」移除？`,
+    message: songs.length === 1 ? songs[0].name : `将移除 ${songs.length} 首歌曲。`,
+    confirmButtonText: '移除',
+    confirmButtonColor: 'var(--van-danger-color)',
+  }).catch(() => false);
+  if (!ok || s !== shelf.value)
     return;
-
-  downloadStore.startMusicDownload(song, source, playUrl);
+  const count = shelves.changeSongs(s, songs, false);
+  showToast(`已移除 ${count} 首`);
+  exit();
 }
-
-function removeShelf(shelf: SongShelf) {
-  if (shelf.playlist.id) {
-    shelfStore.removeSongShelf(shelf.playlist.id);
+function add(songs: SongInfo[]) {
+  const choices = [shelves.songLikeShelf, ...shelves.songCreateShelf].filter(s => s !== shelf.value);
+  if (!choices.length) {
+    menu.value = false;
+    return showToast('请先创建其他歌单');
   }
+  menuTitle.value = '添加到歌单';
+  actions.value = choices.map(s => ({
+    name: s.playlist.name,
+    callback: () => {
+      menu.value = false;
+      const count = shelves.changeSongs(s, songs, true);
+      showToast(count ? `已添加 ${count} 首，重复歌曲已跳过` : '歌单中已存在');
+      exit();
+    },
+  }));
+  menu.value = true;
 }
-
-function addToShelf(song: SongInfo, shelf: SongShelf) {
-  shelfStore.addSongToShelf(song, shelf.playlist.id);
+function more(song: SongInfo) {
+  const s = shelf.value;
+  if (!s)
+    return;
+  menuTitle.value = song.name || '歌曲操作';
+  actions.value = [
+    { name: '添加到其他歌单', callback: () => add([song]) },
+    { name: '下载歌曲', callback: () => {
+      menu.value = false;
+      downloadSong(song);
+    } },
+    ...(local.value
+      ? [{ name: '从当前歌单移除', color: 'var(--van-danger-color)', callback: () => {
+          menu.value = false;
+          remove(s, [song]);
+        } }]
+      : []),
+  ];
+  menu.value = true;
 }
-
-function removeSongFromShelf(shelf: SongShelf, song: SongInfo) {
-  shelfStore.removeSongFromShelf(song, shelf.playlist.id);
-}
-
-function showMoreOptions(shelf: SongShelf, song: SongInfo) {
-  moreOptionsShelf.value = shelf;
-  moreOptionsSong.value = song;
-  moreOptions.value = true;
-}
-
-watch(
-  () => props.shelfId,
-  () => {
-    if (shelfStore.songLikeShelf.playlist.id === props.shelfId) {
-      shelf.value = shelfStore.songLikeShelf;
-    }
-    else {
-      shelf.value = shelfStore.songCreateShelf.find(
-        s => s.playlist.id === props.shelfId,
-      );
-      if (!shelf.value) {
-        shelf.value = shelfStore.songPlaylistShelf.find(
-          s => s.playlist.id === props.shelfId,
-        );
-      }
-    }
-  },
-  { immediate: true },
-);
 </script>
 
 <template>
-  <PlatformSwitch>
-    <template #app>
-      <AppSongShelfDetail
-        :shelf="shelf"
-        :to-page="toPage"
-        :play-all="playAll"
-        :download-all="downloadAll"
-        :download-song="downloadSong"
-        :remove-shelf="removeShelf"
-        :show-more-options="showMoreOptions"
-      />
+  <div class="media-page flex h-full flex-col overflow-hidden">
+    <MNavBar :title="playlist?.name || '歌单详情'" :click-left="editing ? exit : undefined">
+      <template #right>
+        <button v-if="shelf" class="media-action" @click="editing ? exit() : editing = true">
+          {{ editing ? '完成' : '多选' }}
+        </button>
+      </template>
+    </MNavBar>
+    <template v-if="shelf && playlist">
+      <div class="song-tools flex shrink-0 items-center gap-2 pt-3">
+        <van-search v-model="search" class="flex-1" :placeholder="!local && total > 1 ? '搜索本页歌曲、歌手' : '搜索歌曲、歌手或专辑'" />
+        <MPagination v-if="!local && total > 1" :page-no="playlist.list?.page || 1" :page-count="total" :to-page="toPage" />
+      </div>
+      <div class="song-tools song-actions flex shrink-0 flex-wrap items-center gap-2 py-3">
+        <van-button size="small" type="primary" icon="play-circle-o" :loading="busy" :disabled="loading || (!rows.length && (local || !!search))" @click="playAll()">
+          {{ search ? '播放结果' : '播放全部' }}
+        </van-button>
+        <van-button size="small" :disabled="loading || !rows.length || busy" @click="playAll(true)">
+          {{ !local && total > 1 ? '随机播放本页' : '随机播放' }}
+        </van-button>
+        <van-button size="small" icon="down" :disabled="local && !playlist.list?.list.length" @click="downloadAll">
+          下载全部
+        </van-button>
+        <van-loading v-if="loading" size="16" aria-label="正在更新歌单" />
+        <button v-else-if="!local" aria-label="刷新本页" class="media-tool" @click="toPage(playlist.list?.page || 1)">
+          <van-icon name="replay" />
+        </button>
+        <span class="media-count">{{ rows.length }} 首</span>
+      </div>
+      <MediaSkeleton v-if="loading && !rows.length" kind="song" label="正在加载歌曲" class="min-h-0 overflow-hidden" />
+      <WindowGrid v-else ref="grid" :items="rows" :item-key="r => `${r.key}/${r.index}`" kind="song">
+        <template #default="{ item: r }">
+          <div class="media-card flex h-full items-center" :class="{ 'is-selected': editing && selected.has(r.key) }" @contextmenu.prevent="more(r.song)">
+            <button class="flex min-w-0 flex-1 items-center gap-3 py-2 text-left" @click="clickSong(r.song)">
+              <van-icon v-if="editing" :name="selected.has(r.key) ? 'checked' : 'circle'" color="var(--van-primary-color)" size="20" />
+              <LoadImage :src="r.song.picUrl" :headers="r.song.picHeaders" :width="42" :height="42" :radius="5" class="shrink-0">
+                <template #error>
+                  <van-icon name="music-o" size="20" />
+                </template>
+              </LoadImage>
+              <span class="min-w-0 flex-1">
+                <SongTitle :name="r.song.name" :current="sameMedia(r.song, player.playingSong)" :playing="player.isPlaying" />
+                <span class="mt-1 block truncate text-xs text-[--van-text-color-2]">{{ r.artists || '未知歌手' }}</span>
+              </span>
+            </button>
+            <template v-if="!editing">
+              <button v-if="shelf.type !== SongShelfType.like" class="media-tool" :aria-label="liked.has(r.key) ? '取消喜欢' : '喜欢'" @click="liked.has(r.key) ? shelves.removeSongFromShelf(r.song) : shelves.addSongToShelf(r.song)">
+                <van-icon :name="liked.has(r.key) ? 'like' : 'like-o'" :color="liked.has(r.key) ? '#e34d69' : undefined" />
+              </button>
+              <button class="media-tool" :aria-label="`更多操作 ${r.song.name}`" @click="more(r.song)">
+                <van-icon name="ellipsis" />
+              </button>
+            </template>
+          </div>
+        </template>
+        <template #empty>
+          <ContentState v-if="search" title="没有匹配的歌曲" action="清除搜索" @action="search = ''" />
+          <ContentState v-else-if="local" title="歌单里还没有歌曲" action="去发现" @action="router.push({ name: 'Song' })" />
+          <ContentState v-else title="暂无歌曲" action="重新加载" @action="toPage(1)" />
+        </template>
+      </WindowGrid>
+      <div v-if="editing" class="media-selection-bar">
+        已选 {{ picked.length }}
+        <button @click="select(false)">
+          全选
+        </button>
+        <button @click="select(true)">
+          反选
+        </button>
+        <button :disabled="!picked.length" class="text-[--van-primary-color] disabled:opacity-40" @click="add(picked)">
+          添加到歌单
+        </button>
+        <button v-if="local" :disabled="!picked.length" class="remove text-[--van-danger-color] disabled:opacity-40" @click="remove(shelf, picked)">
+          移除
+        </button>
+      </div>
     </template>
-    <template #desktop>
-      <DesktopSongShelfDetail
-        :shelf="shelf"
-        :to-page="toPage"
-        :play-all="playAll"
-        :download-all="downloadAll"
-        :download-song="downloadSong"
-        :remove-shelf="removeShelf"
-        :show-more-options="showMoreOptions"
-      />
-    </template>
-    <MoreOptionsSheet
-      v-model="moreOptions"
-      :actions="[
-        // {
-        //   name: '下载',
-        //   subname: moreOptionsSong?.name,
-        //   color: '#1989fa',
-        //   callback: () => {
-        //     moreOptions = false;
-        //     if (moreOptionsSong) {
-        //       downloadSong(moreOptionsSong);
-        //     }
-        //   },
-        // },
-        {
-          name: '从当前收藏夹移除',
-          subname: moreOptionsSong?.name,
-          color: '#E74C3C',
-          callback: () => {
-            moreOptions = false;
-            if (moreOptionsShelf && moreOptionsSong) {
-              removeSongFromShelf(moreOptionsShelf, moreOptionsSong);
-            }
-          },
-        },
-        // {
-        //   name: '添加到收藏夹',
-        //   color: '#1989fa',
-        //   callback: () => {
-        //     moreOptions = false;
-        //     showAddToShelfSheet = true;
-        //   },
-        // },
-      ]"
-    />
-    <SongSelectShelfSheet
-      v-if="moreOptionsSong"
-      v-model:show="showAddToShelfSheet"
-      :song="moreOptionsSong"
-      :shelfs="shelfStore.songCreateShelf"
-      :add-to-shelf="addToShelf"
-    />
-  </PlatformSwitch>
+    <ContentState v-else class="flex-1" title="未找到该歌单" hint="歌单可能已被移除或尚未同步。" action="返回音乐收藏" @action="router.replace({ name: 'SongShelf' })" />
+    <MSongBar v-if="display.isAppView" />
+    <WSongBar v-else />
+    <van-action-sheet v-model:show="menu" class="media-sheet" :title="menuTitle" :actions="actions" cancel-text="取消" teleport="body" />
+  </div>
 </template>
 
-<style scoped lang="less"></style>
+<style scoped>
+.song-tools { padding-inline: var(--media-gutter); background: var(--van-background-2); }
+.song-tools + .song-tools { border-bottom: 1px solid var(--van-border-color); margin-bottom: 8px; }
+.media-card .media-tool { font-size:18px; }
+@media (max-width: 359px) {
+  .song-actions {
+    --van-button-small-padding: 0 8px;
+    --van-button-small-font-size: 13px;
+    gap: 5px;
+  }
+}
+</style>

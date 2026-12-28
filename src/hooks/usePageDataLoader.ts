@@ -39,9 +39,14 @@ export function usePageDataLoader(options: UsePageDataLoaderOptions = {}) {
 
   let currentController: AbortController | null = null;
   const isActive = ref(true);
+  const loading = ref(false);
+  const interrupted = ref(false);
 
   /** 取消当前正在进行的加载 */
   function cancel() {
+    if (loading.value)
+      interrupted.value = true;
+    loading.value = false;
     currentController?.abort();
     currentController = null;
   }
@@ -82,8 +87,20 @@ export function usePageDataLoader(options: UsePageDataLoaderOptions = {}) {
 
     const controller = new AbortController();
     currentController = controller;
-    const { signal } = controller;
+    interrupted.value = false;
+    loading.value = true;
+    try {
+      return await execute(fn, controller.signal);
+    }
+    finally {
+      if (currentController === controller) {
+        loading.value = false;
+        currentController = null;
+      }
+    }
+  }
 
+  async function execute(fn: (signal: AbortSignal) => Promise<boolean>, signal: AbortSignal) {
     let retries = 0;
     while (retries < maxRetries) {
       if (signal.aborted || !isActive.value)
@@ -129,5 +146,5 @@ export function usePageDataLoader(options: UsePageDataLoaderOptions = {}) {
     return false;
   }
 
-  return { run, cancel, isActive };
+  return { run, cancel, isActive, loading, interrupted };
 }

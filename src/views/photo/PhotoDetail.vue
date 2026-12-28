@@ -49,16 +49,18 @@ const selectShelfActions = computed(() => {
       subname: `${shelf.photos.length || 0} 个相册`,
       callback: () => {
         if (photoItem.value) {
-          shelfStore.addPhotoToShelf(photoItem.value, shelf.id);
-          showSelectShelf.value = false;
+          addPhotoToShelf(shelf.id);
         }
       },
     };
   });
 });
 
-const { run: loadPage, isActive } = usePageDataLoader({
-  onFailed: () => showFailToast('加载失败，请检查网络或图源状态'),
+const { run: loadPage, isActive, loading, interrupted } = usePageDataLoader({
+  onFailed: () => {
+    shouldReload.value = true;
+    showFailToast('加载失败，请检查网络或图源状态');
+  },
 });
 
 function back() {
@@ -67,17 +69,17 @@ function back() {
   }
 }
 
-function clear() {
+function clear(page: number) {
   photoSource.value = undefined;
   photoItem.value = undefined;
   photoDetail.value = undefined;
-  currentPage.value = 1;
+  currentPage.value = page;
   shouldReload.value = false;
 }
 
 async function toPage(pageNo?: number) {
   await loadPage(async (signal) => {
-    clear();
+    clear(pageNo ?? 1);
     if (!id || !sourceId) {
       showFailToast('跳转参数错误');
       shouldReload.value = true;
@@ -94,6 +96,8 @@ async function toPage(pageNo?: number) {
     }
 
     const ensured = await ensureSource(sourceId!, 'photo');
+    if (signal.aborted)
+      return true;
     if (!ensured.ok) {
       shouldReload.value = true;
       return true;
@@ -109,7 +113,8 @@ async function toPage(pageNo?: number) {
     if (photoItem.value.noDetail) {
       photoDetail.value = {
         item: photoItem.value,
-        photos: [..._.castArray(photoItem.value.cover)],
+        photos: _.castArray(photoItem.value.cover).filter(Boolean),
+        photosHeaders: photoItem.value.coverHeaders,
         totalPage: 1,
         page: 1,
         sourceId: photoItem.value.sourceId,
@@ -130,7 +135,7 @@ async function toPage(pageNo?: number) {
       return true;
 
     photoDetail.value = detail || undefined;
-    currentPage.value = detail?.page || 1;
+    currentPage.value = detail?.page || pageNo || 1;
     shouldReload.value = !detail || !detail.photos?.length;
 
     return !!detail;
@@ -149,7 +154,11 @@ function toShelf() {
   }
 }
 function addPhotoToShelf(shelfId: string) {
-  const res = shelfStore.addPhotoToShelf(photoItem.value!, shelfId);
+  const detail = photoDetail.value;
+  const photo = photoItem.value!;
+  const res = shelfStore.addPhotoToShelf(detail?.totalPage === 1
+    ? { ...photo, photoCount: detail.photos.length }
+    : photo, shelfId);
   if (res) {
     showSelectShelf.value = false;
   }
@@ -189,19 +198,8 @@ async function onDownload() {
   }
 }
 
-async function onDownloadSingle(url: string, headers?: Record<string, string>) {
-  if (photoItem.value && photoSource.value) {
-    await downloadStore.startPhotoDownload(
-      photoItem.value,
-      photoSource.value,
-      url,
-      headers,
-    );
-  }
-}
-
 onActivated(() => {
-  if (shouldReload.value) {
+  if (!loading.value && (interrupted.value || shouldReload.value)) {
     toPage(currentPage.value || 1);
   }
 });
@@ -214,6 +212,8 @@ onActivated(() => {
         :photo-item="photoItem"
         :photo-detail="photoDetail"
         :page-no="currentPage"
+        :failed="!loading && shouldReload"
+        :in-shelf="!!photoItem && shelfStore.photoInShelf(photoItem)"
         :back="back"
         :to-page="toPage"
         :to-shelf="toShelf"
@@ -226,6 +226,8 @@ onActivated(() => {
         :photo-item="photoItem"
         :photo-detail="photoDetail"
         :page-no="currentPage"
+        :failed="!loading && shouldReload"
+        :in-shelf="!!photoItem && shelfStore.photoInShelf(photoItem)"
         :back="back"
         :to-page="toPage"
         :to-shelf="toShelf"
@@ -235,6 +237,7 @@ onActivated(() => {
     </template>
     <van-action-sheet
       v-model:show="showSelectShelf"
+      class="media-sheet"
       :actions="selectShelfActions"
       cancel-text="取消"
       title="选择收藏夹"

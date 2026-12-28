@@ -41,8 +41,11 @@ const moreOptions = ref(false);
 const moreOptionsSong = ref<SongInfo>();
 const showAddToShelfSheet = ref(false);
 
-const { run: loadPage } = usePageDataLoader({
-  onFailed: () => showFailToast('加载失败，请检查网络或订阅源状态'),
+const { run: loadPage, loading, interrupted } = usePageDataLoader({
+  onFailed: () => {
+    shouldReload.value = true;
+    showFailToast('加载失败，请检查网络或订阅源状态');
+  },
 });
 
 function clear() {
@@ -54,8 +57,7 @@ function clear() {
 
 async function toPage(pageNo?: number) {
   await loadPage(async (signal) => {
-    clear();
-    currentPage.value = pageNo || 1;
+    shouldReload.value = false;
 
     if (!playlistId || !sourceId) {
       showFailToast('跳转参数错误');
@@ -73,40 +75,35 @@ async function toPage(pageNo?: number) {
     }
 
     const ensured = await ensureSource(sourceId!, 'song');
+    if (signal.aborted)
+      return true;
     if (!ensured.ok) {
       shouldReload.value = true;
       return true;
     }
     songSource.value = ensured.source;
 
-    playlist.value = store.getPlaylistInfo(songSource.value, playlistId);
-    if (!playlist.value) {
+    const item = store.getPlaylistInfo(songSource.value, playlistId);
+    if (!item) {
       shouldReload.value = true;
       return false;
     }
 
-    const toast = showLoadingToast({
-      message: '加载中',
-      duration: 0,
-      closeOnClick: true,
-      closeOnClickOverlay: false,
-    });
     const detail = await store.songPlaylistDetail(
       songSource.value,
-      playlist.value,
+      item,
       pageNo,
       { silent: true },
     );
-    toast.close();
 
     if (signal.aborted)
       return true;
 
-    playlist.value = detail || undefined;
-    currentPage.value = playlist.value?.list?.page || 1;
-    shouldReload.value = !playlist.value || !playlist.value.list?.list?.length;
-
-    return !!playlist.value;
+    if (!detail)
+      return false;
+    playlist.value = detail;
+    currentPage.value = detail.list?.page || pageNo || 1;
+    return true;
   });
 }
 
@@ -152,13 +149,14 @@ function showMoreOptions(_playlist: PlaylistInfo, song: SongInfo) {
 watch(
   [() => playlistId, () => sourceId],
   () => {
+    clear();
     toPage();
   },
   { immediate: true },
 );
 
 onActivated(() => {
-  if (shouldReload.value) {
+  if (!loading.value && (interrupted.value || shouldReload.value)) {
     toPage(currentPage.value || 1);
   }
 });
@@ -168,18 +166,19 @@ onActivated(() => {
   <PlatformSwitch>
     <template #app>
       <AppPlaylistDetail
-        :playlist="playlist"
+        :playlist="playlist" :loading="loading" :source-name="songSource?.item.name" :failed="!loading && shouldReload"
         :page-no="currentPage"
         :in-shelf="shelfStore.playlistInShelf(playlist)"
         :to-page="(_playlist, pageNo) => toPage(pageNo)"
         :play-all="playAll"
         :add-to-shelf="addToShelf"
         :download-all="downloadAll"
+        @retry="toPage(currentPage)"
       />
     </template>
     <template #desktop>
       <DesktopPlaylistDetail
-        :playlist="playlist"
+        :playlist="playlist" :loading="loading" :source-name="songSource?.item.name" :failed="!loading && shouldReload"
         :page-no="currentPage"
         :in-shelf="shelfStore.playlistInShelf(playlist)"
         :to-page="(_playlist, pageNo) => toPage(pageNo)"
@@ -187,6 +186,7 @@ onActivated(() => {
         :add-to-shelf="addToShelf"
         :download-all="downloadAll"
         :show-more-options="showMoreOptions"
+        @retry="toPage(currentPage)"
       />
     </template>
     <MoreOptionsSheet
@@ -194,7 +194,7 @@ onActivated(() => {
       :actions="[
         {
           name: '添加到收藏夹',
-          color: '#1989fa',
+          color: 'var(--van-primary-color)',
           callback: () => {
             moreOptions = false;
             showAddToShelfSheet = true;

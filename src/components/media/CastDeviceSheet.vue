@@ -25,6 +25,7 @@ const show = defineModel<boolean>('show', { default: false });
 <template>
   <van-action-sheet
     v-model:show="show"
+    class="media-sheet" teleport="body"
     :title="casting ? '投屏中' : '选择投屏设备'"
     :close-on-click-action="false"
   >

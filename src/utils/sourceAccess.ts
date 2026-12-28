@@ -76,6 +76,7 @@ export type EnsureSourceResult<K extends SourceKind>
 export async function ensureSource<K extends SourceKind>(
   sourceId: string,
   kind: K,
+  options?: { silentMissing?: boolean },
 ): Promise<EnsureSourceResult<K>> {
   const existing = getSourceByKind(kind, sourceId);
   if (existing)
@@ -119,6 +120,7 @@ export async function ensureSource<K extends SourceKind>(
     return { ok: false, action: 'unavailable' };
   }
 
-  showToast(found ? `${label}不可用` : `${label}不存在或已删除`);
+  if (!options?.silentMissing)
+    showToast(found ? `${label}不可用` : `${label}不存在或已删除`);
   return { ok: false, action: found ? 'unavailable' : 'not-found' };
 }

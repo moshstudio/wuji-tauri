@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { showLoadingToast, showToast } from 'vant';
 import { ref, watch } from 'vue';
 import { useSongShelfStore } from '@/store';
 import { extractNeteasePlaylistId, playlistDetail } from '@/utils/neteaseMusic';
@@ -8,77 +7,70 @@ const show = defineModel<boolean>('show');
 
 const shelfStore = useSongShelfStore();
 const link = ref('');
+const error = ref('');
+const busy = ref(false);
 
 watch(show, (visible) => {
-  if (!visible)
+  if (visible) {
     link.value = '';
+    error.value = '';
+  }
 });
 
 async function beforeClose(action: string): Promise<boolean> {
+  if (busy.value)
+    return false;
   if (action !== 'confirm')
     return true;
 
-  const id = extractNeteasePlaylistId(link.value);
+  const id = extractNeteasePlaylistId(link.value.trim());
   if (!id) {
-    showToast('链接无效，请粘贴网易云歌单分享链接');
+    error.value = '请输入有效的网易云歌单链接或 ID';
     return false;
   }
 
-  const toast = showLoadingToast({
-    message: '导入中...',
-    duration: 0,
-    forbidClick: true,
-  });
-
+  busy.value = true;
+  error.value = '';
   try {
     const playlist = await playlistDetail(id);
     if (!playlist) {
-      showToast('歌单不存在或无法获取');
+      error.value = '歌单不存在或无法获取';
       return false;
     }
 
     const shelf = shelfStore.importNeteasePlaylist(playlist);
     if (!shelf) {
-      showToast('导入失败，同名歌单已存在');
+      error.value = '导入失败，同名歌单已存在';
       return false;
     }
 
-    link.value = '';
     return true;
   }
-  catch (error) {
-    console.error('[ImportPlaylist]', error);
-    showToast('导入失败，请检查网络后重试');
+  catch {
+    error.value = '导入失败，请检查网络后重试';
     return false;
   }
   finally {
-    toast.close();
+    busy.value = false;
   }
 }
 </script>
 
 <template>
   <van-dialog
-    v-model:show="show"
-    title="导入歌单"
-    show-cancel-button
-    close-on-click-overlay
-    :before-close="beforeClose"
+    v-model:show="show" title="导入歌单" show-cancel-button confirm-button-text="导入"
+    class="media-form-dialog" teleport="body" :close-on-click-overlay="!busy" :close-on-popstate="!busy"
+    :cancel-button-disabled="busy" :confirm-button-disabled="busy" :before-close="beforeClose"
   >
-    <van-cell-group inset>
-      <van-cell title="来源" value="网易云音乐" />
+    <div class="px-5 pb-5 pt-4">
       <van-field
-        v-model="link"
-        rows="3"
-        autosize
-        type="textarea"
-        placeholder="粘贴歌单分享链接或歌单 ID"
+        v-model="link" class="entry-field" type="textarea" rows="3" :autosize="{ maxHeight: 112 }"
+        :readonly="busy" :border="false" :error-message="error" aria-label="网易云歌单"
+        placeholder="粘贴网易云音乐的歌单分享链接或歌单 ID" @update:model-value="error = ''"
       />
-      <div class="px-4 py-2 text-xs text-[var(--van-text-color-2)]">
-        支持 music.163.com 分享链接，导入后歌曲可通过已配置的音乐源播放
-      </div>
-    </van-cell-group>
+      <p class="mt-3 text-xs leading-5 text-[--van-text-color-2]">
+        导入后将通过已配置的音乐源播放。
+      </p>
+    </div>
   </van-dialog>
 </template>
-
-<style scoped lang="less"></style>

@@ -18,14 +18,15 @@ const tagsText = computed(() => {
 
 <template>
   <div
-    class="active-bg-scale flex gap-2 rounded-lg p-2"
+    class="active-bg-scale source-work flex min-w-0 gap-2 rounded-lg p-2"
     @click="() => click(book)"
   >
-    <div class="h-[100px] w-[80px] text-center">
+    <div class="shrink-0" style="width: var(--media-book-width, 80px); height: var(--media-book-height, 100px)">
       <LoadImage
-        :width="80"
-        :height="100"
-        radius="4"
+        width="100%"
+        height="100%"
+        fit="cover"
+        radius="var(--media-cover-radius, 4px)"
         :src="book.cover"
         :headers="book.coverHeaders"
         lazy-load
@@ -43,8 +44,8 @@ const tagsText = computed(() => {
       class="flex min-w-0 grow flex-col justify-around text-sm text-[--van-text-color]"
     >
       <p
-        class="w-full text-base font-bold"
-        :class="book.intro ? 'line-clamp-1' : ''"
+        class="media-card-title w-full" data-kind="book"
+        :class="book.intro ? 'line-clamp-1' : 'line-clamp-2'"
       >
         {{ book.title }}
       </p>
@@ -53,7 +54,7 @@ const tagsText = computed(() => {
         {{ tagsText }}
         {{ book.status || '' }}
       </p>
-      <p class="line-clamp-3 text-xs">
+      <p class="line-clamp-2 text-xs">
         {{ book.intro || '暂无简介' }}
       </p>
     </div>

@@ -24,7 +24,7 @@ async function updateUserInfo(info: {
   photo?: string;
   phone?: string;
 }) {
-  serverStore.updateUserInfo({ ...info });
+  await serverStore.updateUserInfo({ ...info });
 }
 
 // 重置密码
@@ -61,25 +61,28 @@ function logout() {
   }).catch(() => {});
 }
 
-function clickEmail() {
-  if (userInfo.value?.email) {
-    navigator.clipboard.writeText(userInfo.value.email);
-    showToast('已复制到剪贴板');
+async function clickEmail() {
+  const email = userInfo.value?.email;
+  if (!email)
+    return;
+  try {
+    await navigator.clipboard.writeText(email);
+    showToast('邮箱已复制');
+  }
+  catch {
+    showFailToast('复制失败，请手动复制邮箱');
   }
 }
 
 onMountedOrActivated(async () => {
-  console.log('user page onMountedOrActivated');
-
-  // 获取用户信息
-  const status = await serverStore.checkTaichiFreeTrail();
-  if (status === true) {
-    showTaichiTrailNotice.value = true;
-  }
-  else {
-    showTaichiTrailNotice.value = false;
-  }
+  showTaichiTrailNotice.value = false;
+  if (userInfo.value)
+    showTaichiTrailNotice.value = await serverStore.checkTaichiFreeTrail().catch(() => false) === true;
 });
+
+async function getUserInfo() {
+  await serverStore.fetchUserInfo();
+}
 </script>
 
 <template>
@@ -88,7 +91,7 @@ onMountedOrActivated(async () => {
       <AppUser
         :user-info="userInfo"
         :show-taichi-trail-notice="showTaichiTrailNotice"
-        :get-user-info="serverStore.fetchUserInfo"
+        :get-user-info="getUserInfo"
         :update-user-info="updateUserInfo"
         :reset-password="resetPassword"
         :logout="logout"
@@ -99,7 +102,7 @@ onMountedOrActivated(async () => {
       <DesktopUser
         :user-info="userInfo"
         :show-taichi-trail-notice="showTaichiTrailNotice"
-        :get-user-info="serverStore.fetchUserInfo"
+        :get-user-info="getUserInfo"
         :update-user-info="updateUserInfo"
         :reset-password="resetPassword"
         :logout="logout"

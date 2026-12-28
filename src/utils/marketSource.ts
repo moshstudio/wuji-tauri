@@ -1,6 +1,6 @@
 import type { MarketSource } from '@wuji-tauri/source-extension';
 import type { TagProps } from 'vant';
-import { MarketSourcePermission } from '@wuji-tauri/source-extension';
+import { MarketSourcePermission } from '@wuji-tauri/source-extension/enums';
 
 /** 后端历史枚举，兼容旧数据 */
 const LEGACY_PERMISSION: Record<string, MarketSourcePermission> = {

@@ -4,6 +4,8 @@ import { debounceFilter, useStorageAsync } from '@vueuse/core';
 import { defineStore } from 'pinia';
 import { showFailToast, showToast } from 'vant';
 import { triggerRef } from 'vue';
+import { selectedMedia } from '@/utils/discovery';
+import { beginListRequest, searchOutcome } from '@/utils/sourceListRequest';
 import { useExtensionStore } from './extensionStore';
 import { usePhotoShelfStore } from './photoShelfStore';
 import { createKVStore } from './utils';
@@ -28,11 +30,16 @@ export const usePhotoStore = defineStore('photo', () => {
   const photoRecommendList = async (
     source: PhotoSource,
     pageNo: number = 1,
+    signal?: AbortSignal,
   ) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as PhotoExtension;
-    const res = await sc?.execGetRecommendList(pageNo);
+    const request = beginListRequest(source, 'list', signal);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as PhotoExtension;
+      if (request.current())
+        return sc?.execGetRecommendList(pageNo);
+    });
+    if (!request.current())
+      return;
 
     if (res) {
       source.list = res;
@@ -51,20 +58,21 @@ export const usePhotoStore = defineStore('photo', () => {
     source: PhotoSource,
     keyword: string,
     pageNo: number = 1,
+    signal?: AbortSignal,
   ) => {
-    const sc = (await extensionStore.getSourceClass(
-      source.item,
-    )) as PhotoExtension;
-    const res = await sc?.execSearch(keyword, pageNo);
+    const request = beginListRequest(source, 'list', signal);
+    const res = await request.run(async () => {
+      const sc = await extensionStore.getSourceClass(source.item) as PhotoExtension;
+      if (request.current())
+        return sc?.execSearch(keyword, pageNo);
+    });
+    if (!request.current())
+      return;
 
-    if (res) {
-      source.list = res;
-    }
-    else {
-      showToast(`${source.item.name} 搜索结果为空`);
-      source.list = undefined;
-    }
+    const outcome = searchOutcome(res);
+    source.list = outcome === 'matches' ? res ?? undefined : undefined;
     triggerRef(photoSources);
+    return outcome;
   };
 
   /**
@@ -107,7 +115,7 @@ export const usePhotoStore = defineStore('photo', () => {
     const fromShelf = () => {
       for (const shelf of shelfStore.photoShelf) {
         for (const item of shelf.photos) {
-          if (item.id === itemId) {
+          if (item.id === itemId && item.sourceId === source.item.id) {
             return item;
           }
         }
@@ -118,12 +126,7 @@ export const usePhotoStore = defineStore('photo', () => {
         return source.list.list.find((item: PhotoItem) => item.id === itemId);
       }
     };
-    if (shelfStore.photoInShelf(itemId)) {
-      return fromShelf();
-    }
-    else {
-      return fromSource();
-    }
+    return fromShelf() || selectedMedia('photo', source.item.id, itemId) || fromSource();
   };
 
   return {

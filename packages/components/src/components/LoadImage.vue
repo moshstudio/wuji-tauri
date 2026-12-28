@@ -115,11 +115,23 @@ async function processSrc(
 // 监听 src 的变化
 watch(
   () => props.src,
-  async (_) => {
-    processedSrc.value = await processSrc(
-      props.src,
-      props.headers || undefined,
-    );
+  async (src, _, onCleanup) => {
+    let stale = false;
+    let ownedUrl: string | undefined;
+    onCleanup(() => {
+      stale = true;
+      if (ownedUrl)
+        URL.revokeObjectURL(ownedUrl);
+    });
+    const url = await processSrc(src, props.headers || undefined);
+    if (url !== src && url.startsWith('blob:'))
+      ownedUrl = url;
+    if (stale) {
+      if (ownedUrl)
+        URL.revokeObjectURL(ownedUrl);
+      return;
+    }
+    processedSrc.value = url;
   },
   { immediate: true }, // 立即执行一次
 );

@@ -1,59 +1,63 @@
 import type { BookChapter, BookItem } from '@wuji-tauri/source-extension';
+import type { CachedChapter, LegacyPosition } from '@/utils/offlineBooks';
 import * as fs from '@tauri-apps/plugin-fs';
-import CryptoJS from 'crypto-js';
+import { useStorage } from '@vueuse/core';
 import _ from 'lodash';
 import { defineStore } from 'pinia';
-import { ref, watch } from 'vue';
+import { ref, shallowRef } from 'vue';
 import { sanitizePathName } from '@/utils';
 import { SimpleLRUCache } from '@/utils/lruCache';
-import { useBookShelfStore } from './bookShelfStore';
 
 export const useBookChapterStore = defineStore('bookChapterStore', () => {
-  const shelfStore = useBookShelfStore();
   const baseDir = fs.BaseDirectory.AppCache;
   const dirName = 'book_cache';
   const baseFile = 'books.json';
-  const books = ref<
-    {
-      book_id: string;
-      book_name: string;
-      source_id: string;
-      chapter_id: string;
-      chapter_name: string;
-      cache_book_id: string;
-      cache_chapter_id: string;
-    }[]
-  >([]);
-  const booksMap = ref<Map<string, number>>(new Map());
-  let inited = false;
-  const lruCache = new SimpleLRUCache<string, string>(30);
-
-  const refreshBooksMap = () => {
-    const tmpMap = new Map();
-    books.value.forEach((book, index) => {
-      tmpMap.set(`${book.cache_book_id}_${book.cache_chapter_id}`, index);
-    });
-    booksMap.value = tmpMap;
-  };
-
-  const removeBookCache2 = async (cacheBookId: string) => {
-    books.value = books.value.filter(b => b.cache_book_id !== cacheBookId);
-    if (await fs.exists(`${dirName}/${cacheBookId}`, { baseDir })) {
-      try {
-        await fs.remove(`${dirName}/${cacheBookId}`, {
-          baseDir,
-          recursive: true,
-        });
-      }
-      catch (error) {
-        console.warn('删除书籍缓存失败:', cacheBookId);
-      }
+  const books = shallowRef<CachedChapter[]>([]);
+  const legacyPositions = useStorage<Record<string, LegacyPosition>>('offlineBookProgress', {}, undefined, { writeDefaults: false });
+  function forgetLegacyPosition(cacheId: string) {
+    delete legacyPositions.value[cacheId];
+  }
+  const positions = new WeakMap<BookChapter[], Map<string, number>>();
+  function chapterIndex(book: BookItem, chapter: BookChapter) {
+    if (!book.chapters?.length)
+      return;
+    let lookup = positions.get(book.chapters);
+    if (!lookup || lookup.size !== book.chapters.length) {
+      lookup = new Map(book.chapters.map((entry, i) => [entry.id, i]));
+      positions.set(book.chapters, lookup);
     }
-  };
+    return lookup.get(chapter.id);
+  }
+  const cachedChapters = ref(new Set<string>());
+  let md5: typeof import('crypto-js/md5');
+  let inited = false;
+  let initializing: Promise<void> | undefined;
+  let revision = 0;
 
-  const ensureBase = async () => {
+  // 批量移除书架和后台预缓存可能同时更新索引，按顺序写入同一个文件。
+  let writingIndex = Promise.resolve();
+  const persistIndex = _.debounce(() => {
+    const write = writingIndex.then(async () => {
+      if (!inited)
+        return;
+      await fs.writeFile(
+        `${dirName}/${baseFile}`,
+        new TextEncoder().encode(JSON.stringify(books.value)),
+        { baseDir },
+      );
+    });
+    writingIndex = write.catch(error => console.warn('保存章节缓存索引失败', error));
+    return write;
+  }, 1000);
+  const lruCache = new SimpleLRUCache<string, string>(30, {
+    maxWeight: 4 * 1024 * 1024,
+    weight: content => content.length * 2, // 按 UTF-16 估算正文占用
+  });
+
+  const init = async () => {
     if (inited)
       return;
+    md5 = (await import('crypto-js/md5')).default;
     if (!(await fs.exists(dirName, { baseDir }))) {
       await fs.mkdir(dirName, {
         baseDir,
@@ -82,56 +86,32 @@ export const useBookChapterStore = defineStore('bookChapterStore', () => {
         ),
       );
     }
-    for (const cacheBookId of [
-      ...new Set(books.value.map(book => book.cache_book_id)),
-    ]) {
-      const bookId = books.value.find(
-        book => book.cache_book_id === cacheBookId,
-      )?.book_id;
-      if (
-        bookId
-        && !shelfStore.isBookInShelf(bookId)
-        && !shelfStore.isBookInHistory(bookId)
-      ) {
-        await removeBookCache2(cacheBookId);
-      }
-    }
-    refreshBooksMap();
+    // 离线书库独立于历史和订阅。打开索引时只读取，按书或整类清理由用户触发。
+    const keys = new Set<string>();
+    for (const entry of books.value)
+      keys.add(`${entry.cache_book_id}_${entry.cache_chapter_id}`);
+    cachedChapters.value = keys;
     inited = true;
   };
 
-  watch(
-    books,
-    _.debounce(async (newValue) => {
-      if (!newValue) {
-        return;
-      }
-      if (!inited) {
-        await ensureBase();
-      }
-      await fs.writeFile(
-        `${dirName}/${baseFile}`,
-        new TextEncoder().encode(JSON.stringify(newValue)),
-        {
-          baseDir,
-        },
-      );
-      refreshBooksMap();
-    }, 1000),
-    {
-      deep: true,
-    },
-  );
+  const ensureBase = async () => {
+    if (!inited) {
+      initializing ??= init().finally(() => {
+        initializing = undefined;
+      });
+      await initializing;
+    }
+  };
 
   const genBookCacheId = (book: BookItem) => {
     return (
-      CryptoJS.MD5(`${book.sourceId}_${book.id}`).toString().substring(0, 8)
+      md5(`${book.sourceId}_${book.id}`).toString().substring(0, 8)
       + sanitizePathName(book.title)
     );
   };
   const genChapterCacheId = (book: BookItem, chapter: BookChapter) => {
     return (
-      CryptoJS.MD5(`${book.sourceId}_${book.id}_${chapter.id}`)
+      md5(`${book.sourceId}_${book.id}_${chapter.id}`)
         .toString()
         .substring(0, 8) + sanitizePathName(chapter.title)
     );
@@ -149,52 +129,35 @@ export const useBookChapterStore = defineStore('bookChapterStore', () => {
     const cache_chapter_id = genChapterCacheId(book, chapter);
 
     const key = `${cache_book_id}_${cache_chapter_id}`;
-    const find = booksMap.value.has(key)
-      ? books.value[booksMap.value.get(key)!]
-      : books.value.find(
-          b =>
-            b.cache_book_id === cache_book_id
-            && b.cache_chapter_id === cache_chapter_id,
-        );
+    if (cachedChapters.value.has(key) && !force)
+      return;
 
-    if (find && !force) {
-      // 已经有了，不需要重复保存
+    const beforeWrite = revision;
+    const dir = `${dirName}/${cache_book_id}`;
+    try {
+      await fs.mkdir(dir, { baseDir, recursive: true });
+      await fs.writeFile(`${dir}/${cache_chapter_id}`, new TextEncoder().encode(content), { baseDir });
+    }
+    catch (error) {
+      console.warn('保存章节缓存失败', error);
       return;
     }
-    if (!find) {
+    if (beforeWrite !== revision)
+      return;
+    lruCache.set(`${cache_book_id}/${cache_chapter_id}`, content);
+    if (!cachedChapters.value.has(key)) {
+      cachedChapters.value.add(key);
       books.value.push({
         book_id: book.id,
         book_name: book.title,
         source_id: book.sourceId,
         chapter_id: chapter.id,
         chapter_name: chapter.title,
+        chapter_index: chapterIndex(book, chapter),
         cache_book_id,
         cache_chapter_id,
       });
-    }
-    try {
-      if (!(await fs.exists(`${dirName}/${cache_book_id}`, { baseDir }))) {
-        await fs.mkdir(`${dirName}/${cache_book_id}`, {
-          baseDir,
-          recursive: true,
-        });
-      }
-      await fs.writeFile(
-        `${dirName}/${cache_book_id}/${cache_chapter_id}`,
-        new TextEncoder().encode(content),
-        {
-          baseDir,
-        },
-      );
-    }
-    catch (error) {
-      // 保存失败，进行回退
-      _.remove(
-        books.value,
-        b =>
-          b.cache_book_id === cache_book_id
-          && b.cache_chapter_id === cache_chapter_id,
-      );
+      persistIndex();
     }
   };
   const getBookChapter = async (
@@ -212,54 +175,85 @@ export const useBookChapterStore = defineStore('bookChapterStore', () => {
     }
 
     const tmpKey = `${cache_book_id}_${cache_chapter_id}`;
-    const find = booksMap.value.has(tmpKey)
-      ? books.value[booksMap.value.get(tmpKey)!]
-      : books.value.find(
-          b =>
-            b.cache_book_id === cache_book_id
-            && b.cache_chapter_id === cache_chapter_id,
-        );
-
-    if (find) {
+    if (cachedChapters.value.has(tmpKey)) {
+      const beforeRead = revision;
       try {
         const content = new TextDecoder().decode(
           await fs.readFile(`${dirName}/${cache_book_id}/${cache_chapter_id}`, {
             baseDir,
           }),
         );
+        if (beforeRead !== revision)
+          return;
+        if (lruCache.has(key))
+          return lruCache.get(key);
         lruCache.set(key, content);
         return content;
       }
       catch (error) {}
     }
   };
-  const removeBookCache = async (book: BookItem) => {
+  const removeBookCache = async (book: BookItem, flush = false) => {
     if (!inited) {
       await ensureBase();
     }
     const cache_book_id = genBookCacheId(book);
-    await removeBookCache2(cache_book_id);
+    const dir = `${dirName}/${cache_book_id}`;
+    revision++;
+    try {
+      if (await fs.exists(dir, { baseDir }))
+        await fs.remove(dir, { baseDir, recursive: true });
+    }
+    catch {
+      return false;
+    }
+    revision++;
+    forgetLegacyPosition(cache_book_id);
+    books.value = books.value.filter((entry) => {
+      if (entry.cache_book_id !== cache_book_id)
+        return true;
+      cachedChapters.value.delete(`${cache_book_id}_${entry.cache_chapter_id}`);
+      lruCache.delete(`${cache_book_id}/${entry.cache_chapter_id}`);
+      return false;
+    });
+    persistIndex();
+    if (flush)
+      await persistIndex.flush();
+    return true;
   };
   const clear = async () => {
-    if (!inited) {
-      await ensureBase();
-    }
-    await fs.remove(dirName, {
-      baseDir,
-      recursive: true,
-    });
+    // 允许清理无法正常解析的旧缓存索引。
+    await initializing?.catch(() => {});
+    persistIndex.cancel();
+    revision++;
+    await writingIndex;
+    if (await fs.exists(dirName, { baseDir }))
+      await fs.remove(dirName, { baseDir, recursive: true });
+    revision++;
+    legacyPositions.value = {};
     books.value = [];
+    cachedChapters.value.clear();
+    lruCache.clear();
     inited = false;
   };
 
   const chapterInCache = (book: BookItem, chapter: BookChapter) => {
+    if (!cachedChapters.value.size)
+      return false;
     const cache_book_id = genBookCacheId(book);
     const cache_chapter_id = genChapterCacheId(book, chapter);
 
     const key = `${cache_book_id}_${cache_chapter_id}`;
-    return booksMap.value.has(key);
+    return cachedChapters.value.has(key);
   };
+  async function listCachedChapters() {
+    await ensureBase();
+    return books.value.slice();
+  }
   return {
+    legacyPosition: (cacheId: string) => legacyPositions.value[cacheId],
+    forgetLegacyPosition,
+    listCachedChapters,
     getBookChapter,
     saveBookChapter,
     removeBookCache,

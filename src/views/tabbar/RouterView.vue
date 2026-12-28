@@ -27,6 +27,46 @@ function shouldExclude() {
 </template>
 
 <style scoped lang="less">
+.router-transition-host {
+  background-color: var(--van-background);
+}
+
+// 播放页从底部展开，收起时露出停在原位的上一页。
+@media (prefers-reduced-motion: no-preference) {
+  .player-open-enter-active,
+  .player-open-leave-active,
+  .player-close-enter-active,
+  .player-close-leave-active {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .player-open-enter-active,
+  .player-close-leave-active {
+    z-index: 1;
+    transition: transform 320ms cubic-bezier(.22, .75, .25, 1);
+  }
+  .player-close-leave-active {
+    transition: transform 260ms cubic-bezier(.4, 0, .75, .4);
+  }
+  .player-open-enter-from,
+  .player-close-leave-to {
+    transform: translateY(100%);
+  }
+
+  .player-open-leave-active,
+  .player-close-enter-active {
+    z-index: 0;
+    transition: opacity 320ms ease;
+  }
+  .player-close-enter-active { transition-duration: 260ms; }
+  .player-open-leave-to,
+  .player-close-enter-from {
+    opacity: .8;
+  }
+}
+
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity 0.5s ease;
