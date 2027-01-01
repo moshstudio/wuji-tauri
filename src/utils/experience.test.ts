@@ -3,7 +3,7 @@ import type { BookHistory } from '@/types/book';
 import type { ComicHistory } from '@/types/comic';
 import type { VideoHistory } from '@/types/video';
 import assert from 'node:assert/strict';
-import { it } from 'node:test'; // eslint-disable-line test/no-import-node-test
+import { it } from 'node:test';
 import { SyncTypes } from '@wuji-tauri/sync';
 import { createSSRApp, ref } from 'vue';
 import { renderToString } from 'vue/server-renderer';
@@ -15,7 +15,8 @@ import { createMarketLoader, filterMarketPage } from './marketFilters';
 import { activityHistory, recentActivity } from './recentActivity';
 import { recordSourceResult, sourceStatus } from './sourceHealth';
 import { beginListRequest, searchOutcome } from './sourceListRequest';
-import { episodeAlternatives } from './videoEpisode';
+import { episodeAlternatives, episodeGroups } from './videoEpisode';
+import { beginHold, endHold, gestureAxis, gestureDefaults, gestureTime, isHolding, seekDelta, seekTarget } from './videoGestures';
 
 it('defaults to merge and limits uploads to explicitly selected types', () => {
   const plan = manualPlan([SyncTypes.BookShelf]);
@@ -167,6 +168,53 @@ it('persists a chapter range and skips ambiguous or missing chapters on resume',
   assert.throws(() => snapshotChapters(chapters, 3, 3));
   assert.throws(() => snapshotChapters(chapters, 1, 0));
   assert.throws(() => snapshotChapters([...chapters, chapters[1]], 2, 1));
+});
+
+it('separates the three vertical regions and defaults to no episode swipe', () => {
+  const options = { ...gestureDefaults };
+  assert.equal(gestureAxis(11, -11, 0.1, options), undefined);
+  assert.equal(gestureAxis(12, -8, 0.9, options), 'seek');
+  assert.equal(gestureAxis(-4, 19, 0.1, options), 'brightness');
+  assert.equal(gestureAxis(0, -23, 0.9, options), 'volume');
+  assert.equal(gestureAxis(0, -72, 0.5, options), 'ignore');
+  options.swipeEpisodes = true;
+  options.volume = false;
+  assert.equal(gestureAxis(0, -72, 0.5, options), 'episode');
+  assert.equal(gestureAxis(0, -72, 0.9, options), 'ignore');
+});
+
+it('allows slow corrections and bounds the seek preview to the video and three minutes', () => {
+  const slow = seekDelta(100, 800, 320, 3600, 1);
+  const fast = seekDelta(100, 60, 320, 3600, 1);
+  assert.ok(fast > slow && slow > 0);
+  assert.equal(seekDelta(-100, 800, 320, 3600, 0.5), -slow / 2);
+  assert.equal(seekTarget(40, -fast, 90), 0);
+  assert.equal(seekTarget(40, 90, 90), 90);
+  assert.equal(seekTarget(40, 400, 3600), 220);
+  assert.equal(gestureTime(3611), '01:00:11');
+});
+
+it('restores the original playback rate once after a hold is released or cancelled', () => {
+  const player = { playbackRate: 1.25 };
+  beginHold(player, 2);
+  assert.ok(isHolding(player));
+  assert.equal(player.playbackRate, 2);
+  endHold(player);
+  assert.equal(player.playbackRate, 1.25);
+  assert.ok(!isHolding(player));
+  player.playbackRate = 1.5;
+  endHold(player);
+  assert.equal(player.playbackRate, 1.5);
+});
+
+it('keeps episode group boundaries stable when reversing a partial final group', () => {
+  assert.deepEqual(episodeGroups(0, false), []);
+  assert.deepEqual(episodeGroups(15, false), [{ start: 0, end: 15, label: '1–15' }]);
+  const groups = episodeGroups(31, false);
+  assert.deepEqual(groups.map(group => group.label), ['1–15', '16–30', '31']);
+  assert.deepEqual(episodeGroups(31, true), [...groups].reverse());
+  const ids = Array.from({ length: 31 }, (_, index) => index);
+  assert.deepEqual(groups.flatMap(group => ids.slice(group.start, group.end)), ids);
 });
 
 it('offers only unique same-title episodes on other lines without changing progress', () => {

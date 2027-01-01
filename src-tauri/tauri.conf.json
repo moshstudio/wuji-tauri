@@ -1,8 +1,8 @@
 {
-  "$schema": "https://schema.tauri.app/config/2.5.1",
+  "$schema": "https://schema.tauri.app/config/2",
   "productName": "无极",
   "mainBinaryName":"无极",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "identifier": "com.wuji-app.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -18,6 +18,7 @@
         "width": 1100,
         "height": 700,
         "windowClassname": "wuji",
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling",
         "backgroundThrottling": "throttle"
       }
     ],
@@ -56,7 +57,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE4NDNCRDczRjBFOTMzMQpSV1F4a3c0LzF6dUVDaDRpTU9qeTNIay84eUtJRW44L3JGdlNvcm0xNFZyYWlJTWpMelpaZmJTMQo=",
       "endpoints": [
-        "https://wuji.moshangwangluo.com/wuji/updater_win.json"
+        "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/updater_win.json"
       ],
       "windows": {
         "installMode": "passive"

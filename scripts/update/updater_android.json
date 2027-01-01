@@ -1,25 +1,25 @@
 {
-  "version": "0.2.12",
-  "notes": "更新版本 0.2.12",
-  "pub_date": "2026-12-27T16:56:38+08:00",
+  "version": "0.3.1",
+  "notes": "• 重新设计媒体界面和阅读器，优化书架操作与页面返回。\n• 改进下载管理和云同步，优化热点列表加载。\n• 改进听书断句与中断重试，修复切歌和拖动进度时的歌词同步问题。\n• 修复BUG",
+  "pub_date": "2026-12-31T22:47:09+08:00",
   "platforms": {
-    "cloudpan": {
-      "url": "https://wwtn.lanzout.com/s/WUJI"
+    "android-universal": {
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/wuji-0.3.1-universal.apk"
     },
     "android-aarch64": {
-      "url": "https://wuji.moshangwangluo.com/wuji-0.2.12-aarch64.apk"
-    },
-    "android-x86_64": {
-      "url": "https://wuji.moshangwangluo.com/wuji-0.2.12-x86_64.apk"
-    },
-    "android-universal": {
-      "url": "https://wuji.moshangwangluo.com/wuji-0.2.12-universal.apk"
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/wuji-0.3.1-aarch64.apk"
     },
     "android-armv7": {
-      "url": "https://wuji.moshangwangluo.com/wuji-0.2.12-armv7.apk"
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/wuji-0.3.1-armv7.apk"
     },
     "android-i686": {
-      "url": "https://wuji.moshangwangluo.com/wuji-0.2.12-i686.apk"
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/wuji-0.3.1-i686.apk"
+    },
+    "android-x86_64": {
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/wuji-0.3.1-x86_64.apk"
+    },
+    "cloudpan": {
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/wuji-0.3.1-universal.apk"
     }
   }
 }

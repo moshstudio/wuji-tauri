@@ -1,12 +1,14 @@
-const API_BASE =
-  process.env.WUJI_API_BASE || 'https://wuji-server.moshangwangluo.com/v1/api/';
+import process from 'node:process';
+
+const API_BASE
+  = process.env.WUJI_API_BASE || 'https://wuji-server.moshangwangluo.com/v1/api/';
 
 function resolveUrl(path) {
   return new URL(path, API_BASE).toString();
 }
 
 function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 /**
@@ -44,9 +46,11 @@ async function apiRequest(path, token, init = {}, opts = {}) {
       throw new Error(`${init.method || 'GET'} ${path}: ${res.status} ${body}`);
     }
 
-    if (res.status === 204) return null;
+    if (res.status === 204)
+      return null;
     const text = await res.text();
-    if (!text) return null;
+    if (!text)
+      return null;
     return JSON.parse(text);
   }
 

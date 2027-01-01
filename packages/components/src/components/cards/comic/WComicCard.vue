@@ -30,6 +30,7 @@ defineProps<{
   >
     <div class="h-[100px] w-[80px]">
       <LoadImage
+        reveal-cover
         width="80px"
         height="100px"
         radius="4"

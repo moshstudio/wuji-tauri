@@ -20,7 +20,11 @@ export function isLocalPlayerProxyUrl(url: string): boolean {
 export function isHlsVideoSource(urlMap: VideoUrlMap): boolean {
   const type = urlMap.type;
   const url = urlMap.url?.toLowerCase() || '';
-  return type === 'm3u8' || type === 'hls' || url.includes('.m3u8');
+  if (isLocalPlayerProxyUrl(url) && new URL(url).pathname.startsWith('/m3u8/'))
+    return true;
+  if (type)
+    return type === 'm3u8' || type === 'hls';
+  return url.split(/[?#]/, 1)[0].includes('.m3u8');
 }
 
 export function needsPlaybackAlignedProxy(
@@ -77,7 +81,16 @@ export function unwrapLocalPlayerProxyUrl(url: string): {
     const originalUrl = decodeURIComponent(match[3]);
 
     const headers: Record<string, string> = {};
-    if (headersRaw && headersRaw !== '_') {
+    if (headersRaw.startsWith('{')) {
+      const decoded = JSON.parse(headersRaw);
+      for (const [key, value] of Object.entries(decoded)) {
+        if (typeof value !== 'string')
+          return null;
+        headers[key] = value;
+      }
+    }
+    else if (headersRaw && headersRaw !== '_') {
+      // 兼容旧版用逗号分隔的请求头。
       for (const pair of headersRaw.split(',')) {
         const colon = pair.indexOf(':');
         if (colon > 0) {

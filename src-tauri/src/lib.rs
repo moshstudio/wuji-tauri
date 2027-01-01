@@ -5,6 +5,8 @@ mod download_manager;
 mod fetch_plugin;
 mod proxy_plugin;
 mod websocket_plugin;
+#[cfg(all(test, windows))]
+mod webview_tests;
 use log::LevelFilter;
 use tauri_plugin_log::{Target, TargetKind};
 
@@ -53,7 +55,7 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder
-            .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
                 let _ = app
                     .get_webview_window("main")
                     .expect("no main window")

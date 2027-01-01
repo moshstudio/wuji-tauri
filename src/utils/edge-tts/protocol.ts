@@ -58,7 +58,7 @@ export function ticksFromAudioBytes(bytes: number): number {
   );
 }
 
-/** Inter-chunk offset from cumulative 48 kbps CBR audio bytes (edge-tts 7.2.8). */
+/** Inter-chunk offset from cumulative 48 kbps CBR audio bytes. */
 export function compensateOffset(state: CommunicateState): void {
   state.cumulativeAudioBytes += state.chunkAudioBytes;
   state.offsetCompensation = ticksFromAudioBytes(state.cumulativeAudioBytes);
@@ -105,6 +105,22 @@ function findLastNewlineOrSpace(text: Buffer, limit: number): number {
   if (newline >= 0)
     return newline;
   return slice.lastIndexOf(0x20);
+}
+
+// 无空格的中文长段落优先在句末断开，再找短暂停顿。把闭引号留在原句。
+function findCjkSplitPoint(segment: Buffer): number {
+  const text = segment.toString('utf8');
+  let sentence = 0;
+  let pause = 0;
+  for (const match of text.matchAll(/[。！？…，、；：][」』”’）】》]*/gu)) {
+    const end = match.index! + match[0].length;
+    if (/[。！？…]/u.test(match[0]))
+      sentence = end;
+    else
+      pause = end;
+  }
+  const end = sentence || pause;
+  return end ? Buffer.byteLength(text.slice(0, end), 'utf8') : -1;
 }
 
 function findSafeUtf8SplitPoint(segment: Buffer): number {
@@ -155,10 +171,12 @@ export function splitTextByByteLength(
   while (remaining.length > byteLength) {
     let splitAt = findLastNewlineOrSpace(remaining, byteLength);
     if (splitAt < 0)
+      splitAt = findCjkSplitPoint(remaining.subarray(0, byteLength));
+    if (splitAt < 0)
       splitAt = findSafeUtf8SplitPoint(remaining.subarray(0, byteLength));
     splitAt = adjustSplitPointForXmlEntity(remaining, splitAt);
-    if (splitAt < 0)
-      throw new Error('Maximum byte length is too small or invalid text near &');
+    if (splitAt === 0 && stripAsciiWs(remaining.subarray(0, 1)).length)
+      throw new Error('Maximum byte length is too small for a character or XML entity');
 
     const chunk = stripAsciiWs(remaining.subarray(0, splitAt));
     if (chunk.length > 0)
@@ -223,12 +241,8 @@ export function buildSsmlRequest(
   return `X-RequestId:${requestId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${timestamp}Z\r\nPath:ssml\r\n\r\n${ssml}`;
 }
 
-export function parseHeadersAndData(
-  data: Buffer,
-  headerLength: number,
-): { headers: Record<string, string>; body: Buffer } {
+function parseHeaders(headerText: string): Record<string, string> {
   const headers: Record<string, string> = {};
-  const headerText = data.subarray(0, Math.max(0, headerLength)).toString('utf8');
   for (const line of headerText.split('\r\n')) {
     const idx = line.indexOf(':');
     if (idx <= 0)
@@ -238,34 +252,27 @@ export function parseHeadersAndData(
     if (key)
       headers[key] = value;
   }
-  const bodyStart = Math.min(data.length, headerLength + 2);
-  return { headers, body: data.subarray(bodyStart) };
+  return headers;
 }
 
 export function parseBinaryAudioMessage(
   data: Buffer,
 ): { headers: Record<string, string>; audio: Buffer } | null {
   if (data.length < 2)
+    throw new Error('Missing TTS frame length');
+  // 前两字节是大端头长度，长度不含这两个字节。二进制帧无需再跳过换行。
+  const audioStart = 2 + data.readUInt16BE(0);
+  if (audioStart > data.length)
+    throw new Error('Truncated TTS frame header');
+  const headers = parseHeaders(data.subarray(2, audioStart).toString('utf8'));
+  const audio = data.subarray(audioStart);
+  if (headers.Path !== 'audio')
+    throw new Error('Unexpected TTS binary frame path');
+  if (headers['Content-Type'] === undefined && !audio.length)
     return null;
-  const headerLength = data.readUInt16BE(0);
-  if (headerLength > data.length)
-    return null;
-
-  const { headers, body } = parseHeadersAndData(data, headerLength);
-  if (headers.Path && headers.Path !== 'audio')
-    return null;
-
-  const contentType = headers['Content-Type'];
-  if (!contentType) {
-    if (body.length === 0)
-      return null;
-    return null;
-  }
-  if (contentType !== 'audio/mpeg')
-    return null;
-  if (body.length === 0)
-    return null;
-  return { headers, audio: body };
+  if (headers['Content-Type'] !== 'audio/mpeg' || !audio.length)
+    throw new Error('Invalid TTS audio frame');
+  return { headers, audio };
 }
 
 export function parseMetadataList(
@@ -325,12 +332,11 @@ export class TtsStreamSession {
   handleText(text: string): SessionEvent[] {
     const sep = text.indexOf('\r\n\r\n');
     if (sep === -1)
-      return [{ type: 'ignored' }];
+      throw new Error('Missing TTS text frame separator');
 
-    const { headers, body } = parseHeadersAndData(Buffer.from(text, 'utf8'), sep);
-    const path = headers.Path;
+    const path = parseHeaders(text.slice(0, sep)).Path;
     if (path === 'audio.metadata') {
-      const items = parseMetadataList(body.toString('utf8'), this.state.offsetCompensation);
+      const items = parseMetadataList(text.slice(sep + 4), this.state.offsetCompensation);
       const events: SessionEvent[] = [];
       for (const item of items) {
         this.metadata.push(item);
@@ -340,6 +346,8 @@ export class TtsStreamSession {
       return events.length > 0 ? events : [{ type: 'ignored' }];
     }
     if (path === 'turn.end') {
+      if (!this.state.chunkAudioBytes)
+        throw new Error('TTS turn ended without audio');
       this.finishTurn();
       return [{ type: 'turn.end' }];
     }

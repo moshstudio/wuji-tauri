@@ -1,7 +1,7 @@
 import type { VideoEpisode, VideoItem, VideoResource } from '@wuji-tauri/source-extension';
 import type { Ref } from 'vue';
-import { computed, ref } from 'vue';
 import { showFailToast } from 'vant';
+import { computed, ref } from 'vue';
 
 export function useVideoSearchPlaylist(
   videoItem: Ref<VideoItem | undefined>,

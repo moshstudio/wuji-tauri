@@ -6,6 +6,7 @@ import { DownloadManagerKey } from '@/composables/useDownloadManager';
 import DownloadFilters from '@/layouts/download/DownloadFilters.vue';
 import DownloadRow from '@/layouts/download/DownloadRow.vue';
 import { downloadTabs } from '@/store/download/progress';
+import { pinLeavingRow, vSwap } from '@/utils/motion';
 
 const {
   activeTab,
@@ -67,8 +68,10 @@ onDeactivated(() => showBatch.value = false);
       :title="keyword || category ? '没有匹配的任务' : activeTab === 'all' ? '暂无下载任务' : `暂无${downloadTabs[activeTab]}的任务`"
       :action="keyword || category || activeTab !== 'all' ? '查看全部' : ''" @action="reset"
     />
-    <div v-else class="tasks">
-      <DownloadRow v-for="task in visibleTasks" :key="task.id" :task="task" />
+    <div v-else v-swap="[activeTab, category]" class="tasks relative">
+      <TransitionGroup :key="[activeTab, category].join()" name="media-rows" @before-leave="pinLeavingRow">
+        <DownloadRow v-for="task in visibleTasks" :key="task.id" :task="task" />
+      </TransitionGroup>
     </div>
     <van-button v-if="visibleTasks.length < filteredTasks.length" class="my-4" block plain @click="showMore">
       显示更多 · 剩余 {{ filteredTasks.length - visibleTasks.length }} 个任务

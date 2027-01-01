@@ -1,20 +1,25 @@
 <script setup lang="ts">
 import type { VideoResource } from '@wuji-tauri/source-extension';
+import { useDocumentVisibility, useEventListener } from '@vueuse/core';
 import { storeToRefs } from 'pinia';
 import { showConfirmDialog, showToast } from 'vant';
 import { computed, onDeactivated, ref, toRefs, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import EpisodeDownloadSheet from '@/components/download/EpisodeDownloadSheet.vue';
 import CastDeviceSheet from '@/components/media/CastDeviceSheet.vue';
 import CastFloatingBubble from '@/components/media/CastFloatingBubble.vue';
-import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
 import { useAndroidOverlayBack } from '@/composables/useAndroidOverlayBack';
+import { useVideoOverlayTarget } from '@/composables/useVideoOverlayTarget';
+import { useForegroundProgress } from '@/hooks/useForegroundChapter';
 import { useStatusBar } from '@/hooks/useStatusBar';
 import {
   useDisplayStore,
   useDownloadStore,
 } from '@/store';
+import { useCloudSyncScheduler } from '@/store/cloudSyncScheduler';
 import { activeCastDevice } from '@/utils/cast';
 import { episodeAlternatives } from '@/utils/videoEpisode';
+import { videoResumeTarget } from '@/utils/videoProgress';
 import VideoDetailPlatform from '@/views/video/components/VideoDetailPlatform.vue';
 import { usePlaybackStateMachine } from '@/views/video/composables/usePlaybackStateMachine';
 import { useVideoCast } from '@/views/video/composables/useVideoCast';
@@ -32,9 +37,26 @@ const { videoId, sourceId } = toRefs(props);
 
 const playbackKey = computed(() => `${sourceId.value}-${videoId.value}`);
 
+const overlayTarget = useVideoOverlayTarget();
 const downloadStore = useDownloadStore();
 const displayStore = useDisplayStore();
 const { showVideoPlaylist: showPlaylist } = storeToRefs(displayStore);
+// 普通模式的侧栏偏好与全屏临时抽屉分开，返回键仍由 backStore 统一处理。
+let playlistBeforeFullscreen = showPlaylist.value;
+watch(() => displayStore.fullScreenMode, (fullscreen) => {
+  if (fullscreen) {
+    playlistBeforeFullscreen = showPlaylist.value;
+    showPlaylist.value = false;
+  }
+  else {
+    showPlaylist.value = playlistBeforeFullscreen;
+  }
+}, { flush: 'sync' });
+
+function closeDrawer() {
+  if (displayStore.fullScreenMode)
+    showPlaylist.value = false;
+}
 
 const videoElement = ref<HTMLElement>();
 
@@ -54,6 +76,9 @@ const player = useXgVideoPlayer({
   playingEpisode: machine.playingEpisode,
   callbacks: {
     onError: () => {
+      // 同一次播放失败可能连续触发多次 ERROR，避免中断正在进行的重试。
+      if (machine.state.value !== 'playing')
+        return;
       const action = machine.retryStrategy.value.decideOnError(machine.resolvedSrc.value);
       if (action) {
         void machine.retry(action);
@@ -64,7 +89,6 @@ const player = useXgVideoPlayer({
     },
     onEnded: () => episodeNav.playNext(),
     onRetryClick: () => void machine.retry({ type: 'refetch-url' }),
-    onPlayNext: () => episodeNav.playNext(),
     onSrcApplied: newVideo => onVideoSrcForCastWarmup(newVideo),
   },
 });
@@ -107,7 +131,10 @@ const {
   searchText,
   filterVideoItems,
   playSearchedVideo,
-} = useVideoSearchPlaylist(machine.videoItem, (r, e) => machine.playEpisode(r, e));
+} = useVideoSearchPlaylist(machine.videoItem, (r, e) => {
+  closeDrawer();
+  return machine.playEpisode(r, e);
+});
 
 const {
   showCastSheet,
@@ -122,9 +149,50 @@ const {
 const { videoPlayer } = player;
 const { prevEpisode, nextEpisode, playPrevious, playNext } = episodeNav;
 
+const route = useRoute();
+const visibility = useDocumentVisibility();
+const sync = useCloudSyncScheduler();
+const cancelResume = useForegroundProgress({
+  visible: () => visibility.value === 'visible',
+  reader() {
+    if (route.name !== 'VideoDetail' || machine.state.value !== 'playing' || !videoPlayer.value?.paused
+      || activeCastDevice.value || !machine.resolvedSrc.value?.url || machine.resolvedSrc.value.isLive
+      || !machine.playingResource.value || !machine.playingEpisode.value) {
+      return;
+    }
+    return JSON.stringify([sourceId.value, videoId.value, machine.playingResource.value.id, machine.playingEpisode.value.id]);
+  },
+  displayedAt: () => Math.max(machine.displayedAt(), player.displayedAt()),
+  refresh: () => sync.refreshProgress('video'),
+  target() {
+    const resource = machine.playingResource.value;
+    const episode = machine.playingEpisode.value;
+    if (resource && episode)
+      return videoResumeTarget(machine.savedProgress(), resource.id, episode.id, videoPlayer.value?.currentTime ?? 0);
+  },
+  async load({ saved, changeEpisode }, signal) {
+    if (!changeEpisode)
+      return { seek: true } as const;
+    // 保留暂停画面，等新一集的播放地址可用后再替换。
+    const result = await machine.resolveEpisode(saved.resource, saved.episode, signal);
+    if (result.resolved.url && !result.resolved.isLive)
+      return { result } as const;
+  },
+  display({ saved }, action) {
+    if (action.result) {
+      player.preparePausedSwitch();
+      machine.restoreEpisode(saved, action.result);
+    }
+    else if (saved.position != null) {
+      player.restorePosition(saved.position);
+    }
+  },
+});
+useEventListener(document, ['pointerdown', 'keydown', 'wheel'], cancelResume);
+onDeactivated(cancelResume);
+
 // ─── 6. 启动 watches ───
 player.setupSrcWatch();
-player.setupNameWatch();
 cast.setupCastReconnectWatch();
 
 // ─── 7. 生命周期管理 ───
@@ -133,6 +201,8 @@ const lifecycle = useVideoDetailLifecycle({
   sourceId,
   videoSrc: machine.resolvedSrc,
   shouldReload: machine.shouldReload,
+  hasNewerProgress: () => !activeCastDevice.value
+    && (machine.savedProgress()?.time ?? 0) > Math.max(machine.displayedAt(), player.displayedAt()),
   loadData: () => machine.loadVideo(),
   pinControls: player.pinControls,
   resetControlsPinned: () => { player.controlsPinned.value = true; },
@@ -163,25 +233,33 @@ function openSearchDialog() {
 }
 
 const showAlternatives = ref(false);
-const resumeAt = ref(0);
-const alternateLines = computed(() => episodeAlternatives(
-  machine.videoItem.value?.resources,
-  machine.playingResource.value,
-  machine.playingEpisode.value,
-));
+const lineFailed = ref(false);
+const alternateLines = computed(() => {
+  const lines = machine.videoItem.value?.resources ?? [];
+  return episodeAlternatives(lines, machine.playingResource.value, machine.playingEpisode.value)
+    .map(line => ({ ...line, title: line.resource.title || `线路 ${lines.indexOf(line.resource) + 1}` }));
+});
+const canSwitchLine = computed(() => !machine.resolvedSrc.value?.isLive && !activeCastDevice.value && alternateLines.value.length > 0);
 const resumeText = computed(() => {
-  if (!resumeAt.value)
-    return '选择其他线路播放同名剧集';
-  const seconds = Math.floor(resumeAt.value);
-  return `从 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} 继续播放同名剧集`;
+  const seconds = Math.floor(machine.playingEpisode.value?.lastWatchPosition || 0);
+  const title = machine.playingEpisode.value?.title;
+  return seconds > 0
+    ? `${title} · 从 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} 继续播放`
+    : `${title} · 选择其他线路播放`;
 });
 
-function offerAlternatives() {
-  if (machine.resolvedSrc.value?.isLive || activeCastDevice.value || !alternateLines.value.length)
+function offerAlternatives(failed = true) {
+  if (!canSwitchLine.value)
     return;
-  resumeAt.value = machine.playingEpisode.value?.lastWatchPosition || 0;
+  lineFailed.value = failed;
   showAlternatives.value = true;
 }
+function chooseLine() {
+  offerAlternatives(false);
+}
+watch([machine.playingEpisode, machine.playingResource, canSwitchLine], () => {
+  showAlternatives.value = false;
+});
 watch(machine.state, (state) => {
   if (state === 'error')
     offerAlternatives();
@@ -193,31 +271,36 @@ onDeactivated(() => {
 });
 useAndroidOverlayBack(showAlternatives);
 
-async function switchLine(index: number) {
-  const alternative = alternateLines.value[index];
-  showAlternatives.value = false;
-  if (!alternative)
+async function switchLine(resource: VideoResource) {
+  // 选集面板列出全部线路，无法唯一匹配当前集时只浏览该线路。
+  const alternative = alternateLines.value.find(line => line.resource.id === resource.id);
+  if (!alternative || !canSwitchLine.value)
     return;
-  if (resumeAt.value > 0)
-    alternative.episode.lastWatchPosition = resumeAt.value;
+  showAlternatives.value = false;
+  // 用户浏览线路时视频仍在播放，确认切换时再读取最新进度，包括刚回到开头的 0。
+  alternative.episode.lastWatchPosition = machine.playingEpisode.value?.lastWatchPosition ?? 0;
+  closeDrawer();
   await machine.playEpisode(alternative.resource, alternative.episode);
 }
 
 const downloadResource = ref<VideoResource>();
 const showDownload = ref(false);
 const adding = ref(false);
-watch(playbackKey, () => {
+function resetDownload() {
   showDownload.value = false;
   downloadResource.value = undefined;
-});
+}
+onDeactivated(resetDownload);
+watch(playbackKey, resetDownload);
 
 async function onDownload(targetResource: VideoResource) {
   if (!targetResource || !machine.videoItem.value || !machine.videoSource.value) {
-    showToast('无法获取资源信息');
+    showToast({ message: '无法获取资源信息', teleport: overlayTarget });
     return;
   }
   if (machine.resolvedSrc.value?.isLive) {
     showConfirmDialog({
+      teleport: overlayTarget,
       title: '提示',
       message: '直播流暂不支持下载，请尝试点播资源。',
       showCancelButton: false,
@@ -225,7 +308,7 @@ async function onDownload(targetResource: VideoResource) {
     return;
   }
   if (!targetResource.episodes?.length) {
-    showToast('当前线路没有可下载的剧集');
+    showToast({ message: '当前线路没有可下载的剧集', teleport: overlayTarget });
     return;
   }
   downloadResource.value = targetResource;
@@ -247,7 +330,7 @@ async function downloadSelected(ids: string[]) {
       showDownload.value = false;
   }
   catch (error) {
-    showToast(error instanceof Error ? error.message : '添加下载任务失败');
+    showToast({ message: error instanceof Error ? error.message : '添加下载任务失败', teleport: overlayTarget });
   }
   finally {
     adding.value = false;
@@ -256,84 +339,53 @@ async function downloadSelected(ids: string[]) {
 </script>
 
 <template>
-  <PlatformSwitch>
-    <template #desktop>
-      <VideoDetailPlatform
-        v-model:show-playlist="showPlaylist"
-        v-model:video-element="videoElement"
-        v-model:show-search-dialog="showSearchDialog"
-        v-model:search-text="searchText"
-        variant="desktop"
-        :playback-key="playbackKey"
-        :detail-state="machine.detailState.value"
-        :playback-state="machine.state.value"
-        :reload="machine.loadVideo"
-        :player="videoPlayer"
-        :video-item="machine.videoItem.value"
-        :video-source="machine.videoSource.value"
-        :playing-resource="machine.playingResource.value"
-        :playing-episode="machine.playingEpisode.value"
-        :video-src="machine.resolvedSrc.value"
-        :play="(r, e) => machine.playEpisode(r, e)"
-        :in-shelf="inShelf"
-        :add-to-shelf="onAddToShelf"
-        :show-search="openSearchDialog"
-        :on-download="onDownload"
-        :on-cast="openCastSheet"
-        :prev-episode="prevEpisode"
-        :next-episode="nextEpisode"
-        :on-play-previous="playPrevious"
-        :on-play-next="playNext"
-        :filter-video-items="filterVideoItems"
-        :on-play-searched-video="playSearchedVideo"
-      />
-    </template>
-    <template #app>
-      <VideoDetailPlatform
-        v-model:show-playlist="showPlaylist"
-        v-model:video-element="videoElement"
-        v-model:show-search-dialog="showSearchDialog"
-        v-model:search-text="searchText"
-        variant="app"
-        :playback-key="playbackKey"
-        :detail-state="machine.detailState.value"
-        :playback-state="machine.state.value"
-        :reload="machine.loadVideo"
-        :player="videoPlayer"
-        :video-item="machine.videoItem.value"
-        :video-source="machine.videoSource.value"
-        :playing-resource="machine.playingResource.value"
-        :playing-episode="machine.playingEpisode.value"
-        :video-src="machine.resolvedSrc.value"
-        :play="(r, e) => machine.playEpisode(r, e)"
-        :in-shelf="inShelf"
-        :add-to-shelf="onAddToShelf"
-        :show-search="openSearchDialog"
-        :on-download="onDownload"
-        :on-cast="openCastSheet"
-        :prev-episode="prevEpisode"
-        :next-episode="nextEpisode"
-        :on-play-previous="playPrevious"
-        :on-play-next="playNext"
-        :filter-video-items="filterVideoItems"
-        :on-play-searched-video="playSearchedVideo"
-      />
-    </template>
+  <div class="h-full min-h-0 w-full min-w-0 overflow-hidden">
+    <VideoDetailPlatform
+      v-model:show-playlist="showPlaylist"
+      v-model:video-element="videoElement"
+      v-model:show-search-dialog="showSearchDialog"
+      v-model:search-text="searchText"
+      :variant="displayStore.isAppView ? 'app' : 'desktop'"
+      :playback-key="playbackKey"
+      :detail-state="machine.detailState.value"
+      :playback-state="machine.state.value"
+      :reload="machine.loadVideo"
+      :player="videoPlayer"
+      :video-item="machine.videoItem.value"
+      :video-source="machine.videoSource.value"
+      :playing-resource="machine.playingResource.value"
+      :playing-episode="machine.playingEpisode.value"
+      :video-src="machine.resolvedSrc.value"
+      :play="(r, e) => machine.playEpisode(r, e)"
+      :in-shelf="inShelf"
+      :add-to-shelf="onAddToShelf"
+      :show-search="openSearchDialog"
+      :choose-line="canSwitchLine ? chooseLine : undefined"
+      :switch-line="switchLine"
+      :on-download="onDownload"
+      :on-cast="openCastSheet"
+      :prev-episode="prevEpisode"
+      :next-episode="nextEpisode"
+      :on-play-previous="playPrevious"
+      :on-play-next="playNext"
+      :filter-video-items="filterVideoItems"
+      :on-play-searched-video="playSearchedVideo"
+    />
     <van-action-sheet
       v-model:show="showAlternatives"
-      class="media-sheet" teleport="body" title="当前线路播放失败"
+      class="media-sheet" :teleport="overlayTarget" :title="lineFailed ? '当前线路播放失败' : '切换播放线路'"
       :description="resumeText" cancel-text="暂不切换"
     >
       <button
-        v-for="(line, index) in alternateLines" :key="line.resource.id" class="block w-full truncate px-4 py-3 text-center"
-        @click="switchLine(index)"
+        v-for="line in alternateLines" :key="line.resource.id" class="block w-full truncate px-4 py-3 text-center"
+        @click="switchLine(line.resource)"
       >
-        {{ line.resource.title }} · {{ line.episode.title }}
+        {{ line.title }} · {{ line.episode.title }}
       </button>
     </van-action-sheet>
     <van-action-sheet
       v-model:show="showAddShelfSheet" class="media-sheet"
-      teleport="body"
+      :teleport="overlayTarget"
       title="添加到收藏"
       :actions="addShelfActions"
     />
@@ -360,16 +412,12 @@ async function downloadSelected(ids: string[]) {
       @refresh="refreshCastDevices"
       @stop="onStopCast"
     />
-  </PlatformSwitch>
+  </div>
 </template>
 
 <style scoped lang="less"></style>
 
 <style lang="less">
-.xg-top-bar {
-  width: 100% !important;
-}
-
 /* WebView2 全屏播放时视频层可能盖住控件。用不改变亮度的滤镜让视频参与页面合成。 */
 .xg-video-player.xgplayer-pc.xgplayer-is-fullscreen video {
   filter: brightness(1);

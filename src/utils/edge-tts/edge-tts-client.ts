@@ -2,6 +2,7 @@ import type { PITCH, RATE, VOLUME } from './constants.ts';
 import type { BoundaryMetadata, ProsodyOptions as ProtocolProsodyOptions } from './protocol.ts';
 import type { Message } from '@/utils/websocketPlugin';
 import { Buffer } from 'node:buffer';
+import { hasSpeech } from '@/utils/tts/paragraphs';
 import TauriWebSocket from '@/utils/websocketPlugin';
 import {
   OUTPUT_FORMAT,
@@ -25,6 +26,7 @@ import {
   generateConnectId,
   prepareTextChunks,
   TtsStreamSession,
+  unescapeXml,
 } from './protocol.ts';
 
 export type { BoundaryMetadata };
@@ -69,7 +71,6 @@ export class EdgeTTSClient {
   private enableLogging: boolean;
   private closeOnFinish: boolean;
   private ws: TauriWebSocket | null = null;
-  private wsConnected: boolean = false;
   private outputFormat = OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3;
   private connectionStartTime = 0;
 
@@ -78,7 +79,6 @@ export class EdgeTTSClient {
   private pendingChunks: string[] = [];
   private chunkIndex = 0;
   private prosody: ProtocolProsodyOptions | null = null;
-  private continuing = false;
   private socketGen = 0;
 
   constructor(enableLogging = false, closeOnFinish = true) {
@@ -89,18 +89,6 @@ export class EdgeTTSClient {
   private log(...args: any[]) {
     if (this.enableLogging)
       console.log(...args);
-  }
-
-  private async sendMessage(message: string) {
-    for (let attempt = 1; attempt <= 3 && !this.wsConnected; attempt++) {
-      if (attempt === 1)
-        this.connectionStartTime = Date.now();
-      this.log(`Connecting... attempt ${attempt}`);
-      await this.initWebSocket();
-    }
-    if (!this.ws || !this.wsConnected)
-      throw new Error('WebSocket not connected');
-    await this.ws.send(message);
   }
 
   private async syncClockSkew() {
@@ -119,16 +107,20 @@ export class EdgeTTSClient {
   }
 
   private async initWebSocket(attempt = 0): Promise<void> {
+    const gen = ++this.socketGen;
     try {
       const url
         = `${SYNTH_URL}&Sec-MS-GEC=${generateSecMsGecToken()}`
           + `&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}`
           + `&ConnectionId=${generateConnectId()}`;
-      this.ws = await TauriWebSocket.connect(url, {
+      const socket = await TauriWebSocket.connect(url, {
         headers: headersWithMuid(WSS_HEADERS),
       });
-      this.wsConnected = true;
-      const gen = ++this.socketGen;
+      if (gen !== this.socketGen) {
+        void socket.disconnect();
+        throw new Error('TTS connection cancelled');
+      }
+      this.ws = socket;
 
       this.log(
         'Connected in',
@@ -139,21 +131,31 @@ export class EdgeTTSClient {
       this.ws.addListener((message: Message) => {
         if (gen !== this.socketGen)
           return;
-        this.handleSocketMessage(message);
+        try {
+          this.handleSocketMessage(message);
+        }
+        catch (error) {
+          // 帧损坏或其中一个分片无音频时，不允许把残缺的段落提交给缓存。
+          this.log('Invalid TTS response:', error);
+          this.close();
+          this.streamEmitter?.emit('close', error);
+        }
       });
 
       await this.ws.send(buildConfigMessage(this.outputFormat));
     }
     catch (error) {
+      if (gen !== this.socketGen)
+        throw error;
       this.log('Connection Error:', error);
       this.close();
-      if (attempt === 0) {
+      // 普通连接错误交给播放队列退避重试，避免每次重试都再次发起多轮连接。
+      if (attempt === 0 && /\b403\b/.test(String(error))) {
+        const retryGen = this.socketGen;
         await this.syncClockSkew();
+        if (retryGen !== this.socketGen)
+          throw error;
         return this.initWebSocket(1);
-      }
-      if (attempt === 1) {
-        resetClockSkew();
-        return this.initWebSocket(2);
       }
       throw error instanceof Error ? error : new Error(String(error));
     }
@@ -192,9 +194,6 @@ export class EdgeTTSClient {
   }
 
   private async onTurnEnd() {
-    if (this.continuing)
-      return;
-    this.continuing = true;
     try {
       this.chunkIndex += 1;
       if (this.chunkIndex < this.pendingChunks.length) {
@@ -213,9 +212,6 @@ export class EdgeTTSClient {
       this.streamEmitter?.emit('close', null);
       this.close();
     }
-    finally {
-      this.continuing = false;
-    }
   }
 
   private handleClose() {
@@ -224,20 +220,20 @@ export class EdgeTTSClient {
       (Date.now() - this.connectionStartTime) / 1000,
       'seconds',
     );
-    this.wsConnected = false;
-    if (this.continuing)
-      return;
+    this.ws = null;
     if (this.chunkIndex < this.pendingChunks.length && this.streamEmitter)
       this.streamEmitter.emit('close', null);
   }
 
   private async sendCurrentChunk() {
+    if (!this.ws)
+      throw new Error('WebSocket not connected');
     if (!this.prosody)
       throw new Error('TTS prosody is not set');
     const text = this.pendingChunks[this.chunkIndex];
     const ssml = buildSsml(text, this.prosody);
     const requestId = generateConnectId();
-    await this.sendMessage(buildSsmlRequest(requestId, dateToString(), ssml));
+    await this.ws.send(buildSsmlRequest(requestId, dateToString(), ssml));
   }
 
   async getVoices(): Promise<Voice[]> {
@@ -264,29 +260,28 @@ export class EdgeTTSClient {
   }
 
   close() {
-    if (this.ws) {
-      this.ws.disconnect();
-      this.wsConnected = false;
-    }
+    // 超时或切换分片后，旧连接迟到的消息和建连结果都不再属于当前请求。
+    this.socketGen++;
+    void this.ws?.disconnect();
+    this.ws = null;
   }
 
-  async toStream(text: string, options: ProsodyOptions): Promise<EventEmitter> {
+  async toStream(text: string, options: ProsodyOptions, onStream?: (stream: EventEmitter) => void): Promise<EventEmitter> {
     options.pitch ||= '+0Hz';
     options.rate ||= 1.0;
     options.volume ||= 200;
 
     this.prosody = options;
-    this.pendingChunks = prepareTextChunks(text);
+    // 整段含正文也可能单独切出一串标点。还原 XML 后再判断，避免把 &amp; 当成单词。
+    this.pendingChunks = prepareTextChunks(text).filter(chunk => hasSpeech(unescapeXml(chunk)));
+    if (!this.pendingChunks.length)
+      throw new Error('No speakable text');
     this.chunkIndex = 0;
     this.session = new TtsStreamSession();
     this.streamEmitter = new EventEmitter();
+    onStream?.(this.streamEmitter);
 
-    if (this.pendingChunks.length === 0) {
-      queueMicrotask(() => this.streamEmitter?.emit('end', []));
-      return this.streamEmitter;
-    }
-
-    if (!this.ws || !this.wsConnected) {
+    if (!this.ws) {
       this.connectionStartTime = Date.now();
       await this.initWebSocket();
     }

@@ -10,9 +10,10 @@ import { defineStore, storeToRefs } from 'pinia';
 import { set_status_bar } from 'tauri-plugin-commands-api';
 import * as commands from 'tauri-plugin-commands-api';
 import tinycolor from 'tinycolor2';
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { isColorDark } from '@/utils';
 import buildTray from '@/utils/tray';
+import { shutdownWebviews } from '@/utils/webview';
 import { useSettingStore } from './settingStore';
 import { tauriAddPluginListener } from './utils';
 
@@ -96,10 +97,21 @@ export const useDisplayStore = defineStore('display', () => {
   const bookKeepScreenOn = useStorageAsync('bookKeepScreenOn', false);
   const comicKeepScreenOn = useStorageAsync('comicKeepScreenOn', false);
 
-  const tray = ref<TrayIcon>();
+  // TrayIcon 的私有资源句柄必须通过原始实例访问。
+  const tray = shallowRef<TrayIcon>();
   if (isWindows.value) {
     onMounted(async () => {
-      tray.value = await buildTray();
+      let exiting: Promise<void> | undefined;
+      async function closeTray() {
+        const icon = tray.value;
+        tray.value = undefined;
+        await icon?.close().catch(error => console.warn('关闭托盘失败', error));
+      }
+      function prepareExit() {
+        exiting ??= shutdownWebviews().then(closeTray);
+        return exiting;
+      }
+      tray.value = await buildTray(prepareExit);
 
       // 监听窗口关闭请求
       const unlisten = await getCurrentWindow().onCloseRequested(
@@ -120,14 +132,15 @@ export const useDisplayStore = defineStore('display', () => {
             event.preventDefault();
             // 隐藏窗口到托盘
             await getCurrentWindow().hide();
+            return;
           }
-          // 如果是 'close'，则执行默认关闭行为
+          await prepareExit();
         },
       );
 
       window.addEventListener('beforeunload', () => {
         unlisten();
-        tray.value?.close();
+        void closeTray();
       });
     });
   }

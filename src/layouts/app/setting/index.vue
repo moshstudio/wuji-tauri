@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import ManagementPage from '@/components/ManagementPage.vue';
+import VideoGestureSettings from '@/components/media/VideoGestureSettings.vue';
+import MotionCollapse from '@/components/MotionCollapse.vue';
 import { useDisplayStore, useSettingStore } from '@/store';
 
 defineProps<{
@@ -40,6 +42,7 @@ const settings = useSettingStore();
 type Menu = 'startup' | 'pagination' | 'close';
 const menu = ref<Menu>('startup');
 const menuVisible = ref(false);
+const gestureSettings = ref(false);
 function openMenu(name: Menu) {
   menu.value = name;
   menuVisible.value = true;
@@ -103,21 +106,29 @@ const choices = computed(() => {
           />
         </van-cell-group>
         <van-cell-group title="浏览历史">
-          <van-cell center title="记录阅读和观看历史" label="关闭后不再新增历史，仍保存收藏进度" clickable @click="settings.recordHistory = !settings.recordHistory">
+          <van-cell center title="记录阅读、观看和播放历史" label="关闭后暂停记录新历史和音乐接续，仍保存收藏进度" clickable @click="settings.recordHistory = !settings.recordHistory">
             <template #right-icon>
-              <van-switch v-model="settings.recordHistory" aria-label="记录阅读和观看历史" @click.stop />
+              <van-switch v-model="settings.recordHistory" aria-label="记录阅读、观看和播放历史" @click.stop />
             </template>
           </van-cell>
-          <van-cell center title="显示浏览历史和“接着看”" clickable @click="showHistory = !showHistory">
+          <van-cell center title="显示浏览历史、接着看和接着听" clickable @click="showHistory = !showHistory">
             <template #right-icon>
               <van-switch v-model="showHistory" aria-label="显示历史和继续上次" @click.stop />
             </template>
           </van-cell>
-          <van-cell v-if="showHistory" title="管理浏览历史" is-link @click="router.push({ name: 'ActivityHistory' })" />
+          <MotionCollapse :show="showHistory">
+            <van-cell title="管理浏览历史" is-link @click="router.push({ name: 'ActivityHistory' })" />
+          </MotionCollapse>
         </van-cell-group>
       </div>
       <div>
         <van-cell-group title="播放与订阅">
+          <van-cell title="视频播放手势" is-link @click="gestureSettings = true" />
+          <van-cell center title="系统控制条显示歌词" label="用当前歌词替换歌手信息，无歌词时显示歌手" clickable @click="settings.songSessionLyrics = !settings.songSessionLyrics">
+            <template #right-icon>
+              <van-switch v-model="settings.songSessionLyrics" aria-label="系统控制条显示歌词" @click.stop />
+            </template>
+          </van-cell>
           <van-cell center title="音乐自动切换源" clickable @click="songAutoSwitchSource = !songAutoSwitchSource">
             <template #right-icon>
               <van-switch v-model="songAutoSwitchSource" aria-label="音乐自动切换源" @click.stop />
@@ -163,6 +174,7 @@ const choices = computed(() => {
       </div>
     </div>
   </ManagementPage>
+  <VideoGestureSettings v-model:show="gestureSettings" />
   <van-action-sheet
     v-model:show="menuVisible" class="media-sheet" :title="titles[menu]" cancel-text="取消"
     teleport="body"

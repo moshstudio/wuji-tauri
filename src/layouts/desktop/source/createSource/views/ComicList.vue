@@ -7,9 +7,10 @@ import { computed } from 'vue';
 import COMIC_TEMPLATE from '@/components/codeEditor/templates/comicTemplate.txt?raw';
 import WComicTab from '@/components/tab/WComicTab.vue';
 import {
-  CreateSourceRunStatus,
   useCreateSourceListRunner,
 } from '../useCreateSourceListRunner';
+
+import SourceListPreview from './SourceListPreview.vue';
 
 const props = defineProps<{
   content: FormItem<ComicsList>;
@@ -65,31 +66,12 @@ defineExpose({
 </script>
 
 <template>
-  <div>
-    <div v-if="runStatus === CreateSourceRunStatus.not_running">
-      未运行
-    </div>
-    <div
-      v-else-if="runStatus === CreateSourceRunStatus.running"
-      class="flex items-center justify-center"
-    >
-      <van-loading />
-    </div>
-    <div v-else-if="runStatus === CreateSourceRunStatus.error" class="text-red-500">
-      {{ errorMessage }}
-    </div>
-    <div
-      v-show="runStatus === CreateSourceRunStatus.success"
-      class="flex flex-col overflow-auto"
-    >
-      <WComicTab
-        v-if="result"
-        :source="previewSource"
-        :to-page="toPage"
-        :to-detail="toDetail"
-      />
-    </div>
-  </div>
+  <SourceListPreview :run-status="runStatus" :error-message="errorMessage">
+    <WComicTab
+      v-if="result"
+      :source="previewSource"
+      :to-page="toPage"
+      :to-detail="toDetail"
+    />
+  </SourceListPreview>
 </template>
-
-<style scoped lang="less"></style>

@@ -60,7 +60,11 @@ impl FilterResult {
             }
             parts.push(format!(
                 "group#{} {:.1}s*{} [{}] {}",
-                g.index, g.duration, g.segment_count, g.reasons.join("|"), names
+                g.index,
+                g.duration,
+                g.segment_count,
+                g.reasons.join("|"),
+                names
             ));
         }
 
@@ -74,50 +78,26 @@ impl FilterResult {
     }
 }
 
-/// 兼容旧调用：过滤广告，失败或未变更时返回可用正文。
-pub struct AdRemover {
-    enable_aggressive: bool,
-}
-
-impl AdRemover {
-    pub fn new() -> Self {
-        Self {
-            enable_aggressive: false,
-        }
-    }
-
-    pub fn with_aggressive(mut self, enable: bool) -> Self {
-        self.enable_aggressive = enable;
-        self
-    }
-
-    /// 执行广告移除；解析/安全条件不满足时返回 Ok(原文)。
-    pub fn run(&self, content: &str) -> Result<String, String> {
-        let result = filter_media_playlist(content, self.enable_aggressive);
-        match result.status {
-            FilterStatus::Filtered => {
-                let ok = result.content.trim_start().starts_with("#EXTM3U")
-                    && result.content.contains("#EXTINF");
-                if ok {
-                    #[cfg(debug_assertions)]
-                    println!("[AdRemove] {}", result.summary());
-                    Ok(result.content)
-                } else {
-                    Err("empty_after_filter".to_string())
-                }
-            }
-            FilterStatus::Unchanged | FilterStatus::Unsupported => {
+/// 过滤广告，解析失败或不满足条件时保留原文。
+pub fn remove_ads(content: &str) -> Result<String, String> {
+    let result = filter_media_playlist(content, false);
+    match result.status {
+        FilterStatus::Filtered => {
+            let ok = result.content.trim_start().starts_with("#EXTM3U")
+                && result.content.contains("#EXTINF");
+            if ok {
                 #[cfg(debug_assertions)]
-                println!("[AdRemove] skip: {}", result.summary());
+                println!("[AdRemove] {}", result.summary());
                 Ok(result.content)
+            } else {
+                Err("empty_after_filter".to_string())
             }
         }
-    }
-}
-
-impl Default for AdRemover {
-    fn default() -> Self {
-        Self::new()
+        FilterStatus::Unchanged | FilterStatus::Unsupported => {
+            #[cfg(debug_assertions)]
+            println!("[AdRemove] skip: {}", result.summary());
+            Ok(result.content)
+        }
     }
 }
 
@@ -763,10 +743,7 @@ fn is_sequence_island(
 
     match (previous, following, first, last) {
         (Some(prev), Some(follow), Some(f), Some(l)) => {
-            linear
-                && follow == prev + 1
-                && (f - prev).abs() > 1000
-                && (l - follow).abs() > 1000
+            linear && follow == prev + 1 && (f - prev).abs() > 1000 && (l - follow).abs() > 1000
         }
         _ => false,
     }

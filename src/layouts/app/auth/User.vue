@@ -11,6 +11,7 @@ import ContentState from '@/components/ContentState.vue';
 import ManagementPage from '@/components/ManagementPage.vue';
 import { router } from '@/router';
 import { useCloudSyncScheduler, useCloudSyncSettings } from '@/store';
+import { pendingSummary } from '@/store/cloudSyncOps';
 import { isMembershipOrderValid } from '@/types/user';
 import { showPromptDialog } from '@/utils/usePromptDialog';
 import { showVipDialog } from '@/utils/vip';
@@ -29,13 +30,14 @@ const props = defineProps<{
 
 const cloudSyncSettings = useCloudSyncSettings();
 const cloudSyncScheduler = useCloudSyncScheduler();
-const { enableCloudSync, lastSyncAt, lastSyncError } = storeToRefs(cloudSyncSettings);
+const { enableCloudSync, lastCheckedAt, lastSyncError } = storeToRefs(cloudSyncSettings);
 const { status, statusDetail, canUseSync } = storeToRefs(cloudSyncScheduler);
 
 const now = useNow({ interval: 1000 });
 const isRefreshing = ref(false);
 const manualSync = ref(false);
 const syncing = computed(() => manualSync.value || status.value === 'syncing');
+const canStart = computed(() => cloudSyncSettings.enabledTypes().length > 0);
 const syncMessage = computed(() => {
   if (!canUseSync.value)
     return '开通会员后可使用云同步';
@@ -43,6 +45,8 @@ const syncMessage = computed(() => {
     return status.value === 'syncing' && statusDetail.value ? statusDetail.value : '同步中…';
   if (!enableCloudSync.value)
     return '开启自动同步后可立即同步';
+  if (!canStart.value)
+    return '请在管理同步数据中选择至少一项';
   if (status.value === 'error')
     return lastSyncError.value || statusDetail.value || '同步失败';
   return statusDetail.value || '等待同步';
@@ -75,11 +79,12 @@ async function updateName() {
 }
 
 async function onSyncNow() {
-  if (syncing.value || !requireCloudSync() || !enableCloudSync.value)
+  if (syncing.value || !requireCloudSync() || !canStart.value)
     return;
   manualSync.value = true;
   try {
-    await cloudSyncScheduler.syncNow();
+    if (!await cloudSyncScheduler.syncNow())
+      showFailToast(lastSyncError.value || '同步未完成，请稍后重试');
   }
   catch {
     showFailToast('同步失败，请稍后重试');
@@ -163,11 +168,17 @@ function goSyncPage(name: 'ManageSync' | 'SyncToServer' | 'SyncFromServer') {
                   {{ syncMessage }}
                 </div>
                 <div v-if="canUseSync">
-                  {{ lastSyncAt ? `上次同步 ${new Date(lastSyncAt).toLocaleString()}` : '尚未同步' }}
+                  {{ lastCheckedAt ? `上次检查云端 ${new Date(lastCheckedAt).toLocaleString()}` : '尚未检查云端' }}
+                </div>
+                <div v-if="pendingSummary.total">
+                  待上传 {{ pendingSummary.total }} 条，含删除 {{ pendingSummary.removals }} 条
+                </div>
+                <div v-if="!pendingSummary.saved" role="alert" class="text-[--van-danger-color]">
+                  待上传修改未能保存到本机，请勿退出应用。
                 </div>
               </template>
               <template #right-icon>
-                <van-button class="ml-3 shrink-0" size="small" type="primary" plain :loading="syncing" :disabled="canUseSync && !enableCloudSync" @click="onSyncNow">
+                <van-button class="ml-3 shrink-0" size="small" type="primary" plain :loading="syncing" :disabled="canUseSync && !canStart" @click="onSyncNow">
                   {{ canUseSync ? '立即同步' : '开通会员' }}
                 </van-button>
               </template>

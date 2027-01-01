@@ -41,13 +41,13 @@ export function missingLocalOps(type: SyncTypes, data: any, changes: SyncEntityC
   }
   else if (type === SyncTypes.SongShelf) {
     for (const entry of data.songCreateShelf || [])
-      add('upsertSongPlaylist', entry.playlist?.id, { ...entry, _bucket: 'create' }, entry.createTime);
+      add('upsertSongPlaylist', entry.playlist?.id, { ...entry, _bucket: 'create' }, entry._modifiedAt || entry.createTime);
     for (const entry of data.songPlaylistShelf || [])
-      add('upsertSongPlaylist', entry.playlist?.id, { ...entry, _bucket: 'playlist' }, entry.createTime);
+      add('upsertSongPlaylist', entry.playlist?.id, { ...entry, _bucket: 'playlist' }, entry._modifiedAt || entry.createTime);
     const like = data.songLikeShelf;
     if (like?.playlist?.list?.list?.length && !changes.some(c => c.kind === 'songLike')
       && !pending.some(op => op.op === 'upsertSongLike')) {
-      add('upsertSongLike', 'like', { ...like, playlist: { ...like.playlist, id: 'like' } }, like.createTime);
+      add('upsertSongLike', 'like', { ...like, playlist: { ...like.playlist, id: 'like' } }, like._modifiedAt || like.createTime);
     }
   }
   else {
@@ -57,7 +57,7 @@ export function missingLocalOps(type: SyncTypes, data: any, changes: SyncEntityC
         continue;
       const { [list]: items, ...meta } = shelf;
       if (items.length || !shelf.id.startsWith('wuji-default-'))
-        add('upsertShelf', shelf.id, meta, shelf.createTime);
+        add('upsertShelf', shelf.id, meta, shelf._modifiedAt || shelf.createTime);
       for (const entry of items) {
         const media = list === 'photos' ? entry : entry[list.slice(0, -1)];
         add('upsertItem', media?.id, entry, entry.lastReadTime || entry.createTime, shelf.id);

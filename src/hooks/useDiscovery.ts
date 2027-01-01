@@ -67,16 +67,16 @@ export function useMediaLibrary() {
   return { groups, visible, open };
 }
 
-export function useDiscovery(mode: 'search' | 'check' | 'recommend') {
+export function useDiscovery(mode: 'search' | 'recommend') {
   const library = useMediaLibrary();
   const extensions = useExtensionStore();
   const subscriptions = useSubscribeSourceStore();
-  const eligible = mode === 'check' ? library.groups : library.visible;
+  const eligible = library.visible;
   const jobs = ref<SourceJob[]>([]);
   const query = ref('');
   const error = ref('');
   const busy = ref(false);
-  const failed = computed(() => jobs.value.filter(job => isFailure(job.state)));
+  const failed = computed(() => jobs.value.filter(job => !job.source.disable && isFailure(job.state)));
   const finished = computed(() => jobs.value.filter(job => job.state !== 'waiting' && job.state !== 'loading' && job.state !== 'stopped').length);
   let active: AbortController | undefined;
 
@@ -90,7 +90,6 @@ export function useDiscovery(mode: 'search' | 'check' | 'recommend') {
     }
   }
 
-  // 页面被缓存时也要移除已停用或已替换的来源，避免旧结果和重试沿用旧脚本。
   watch(eligible, (groups) => {
     if (!jobs.value.length)
       return;
@@ -163,13 +162,12 @@ export function useDiscovery(mode: 'search' | 'check' | 'recommend') {
           rows: [],
         }));
       }
-      const pending = retry ? retry.filter(job => jobs.value.includes(job)) : jobs.value;
+      const pending = retry ? retry.filter(job => !job.source.disable && jobs.value.includes(job)) : jobs.value;
       const keyword = query.value;
       await runSourceBatch(pending, controller.signal, (job, current) => request(job, keyword, current), (job, result) => {
         if (job.state !== 'timeout')
           job.state = searchOutcome(result);
-        if (mode !== 'check')
-          job.rows = markRaw(mediaRows(job.kind, job.source, result, mode === 'recommend' ? RECOMMENDATION_LIMIT : undefined));
+        job.rows = markRaw(mediaRows(job.kind, job.source, result, mode === 'recommend' ? RECOMMENDATION_LIMIT : undefined));
         const channel = job.kind === 'playlist' ? 'playlist' : job.kind === 'song' ? 'songList' : 'list';
         const op = mode !== 'search' ? job.kind === 'playlist' ? 'checkPlaylist' : 'check' : channel;
         recordSourceResult(job.source.id, op, job.state, job.elapsed);

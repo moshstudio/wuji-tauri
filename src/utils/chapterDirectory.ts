@@ -8,6 +8,10 @@ type ReadingRecord = ({ book: MediaId } | { comic: MediaId }) & {
 };
 
 export function latestReading(work: MediaId, records: ReadingRecord[]) {
+  return latestReadingRecord(work, records)?.lastReadChapter;
+}
+
+export function latestReadingRecord(work: MediaId, records: ReadingRecord[]) {
   let latest: ReadingRecord | undefined;
   for (const entry of records) {
     if (!entry.lastReadChapter || !sameMedia('book' in entry ? entry.book : entry.comic, work))
@@ -15,7 +19,7 @@ export function latestReading(work: MediaId, records: ReadingRecord[]) {
     if (!latest || (entry.lastReadTime ?? 0) > (latest.lastReadTime ?? 0))
       latest = entry;
   }
-  return latest?.lastReadChapter;
+  return latest;
 }
 
 export const chapterPageSize = 200;

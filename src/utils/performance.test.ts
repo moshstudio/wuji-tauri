@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { it } from 'node:test'; // eslint-disable-line test/no-import-node-test
+import { it } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { createPosterQueue, fetchPoster } from '@wuji-tauri/components/utils/posterQueue.ts';
 import { SourceType } from '@wuji-tauri/source-extension/enums';
+import { hasTruncatedCovers, restoreLegacyCovers } from '@wuji-tauri/source-extension/video/legacyCovers.ts';
 import { ref } from 'vue';
 import { createSearchSession } from '../hooks/useSourceSearch';
 import { createChapterReader } from './chapterReader';
@@ -9,7 +12,8 @@ import { SimpleLRUCache } from './lruCache';
 import { createSharedTask } from './sharedTask';
 import { beginListRequest, LIST_REQUEST_CONCURRENCY } from './sourceListRequest';
 import { reconcileSourceList } from './subscribeSourceUpdate';
-import { readVoiceStream } from './tts/voiceStream';
+import { findSpeechParagraph } from './tts/paragraphs';
+import { loadForPlayback, readVoiceStream } from './tts/voiceStream';
 
 function gate() {
   let release!: () => void;
@@ -18,6 +22,142 @@ function gate() {
   });
   return { wait, release };
 }
+
+it('repairs the old video cover cutoff without changing unrelated extensions or valid caches', () => {
+  const id = 'M9lvHSvkNaU0eYIM7901z';
+  const legacy = { id, version: '1.3.1', _coverLimit: 12 };
+  for (const source of [{ ...legacy, id: 'other' }, { ...legacy, version: '1.3.2' }]) {
+    restoreLegacyCovers(source);
+    assert.equal(source._coverLimit, 12);
+  }
+  restoreLegacyCovers(legacy);
+  const list = Array.from({ length: 23 }, (_, index) => ({
+    id: String(index),
+    title: 'test',
+    sourceId: id,
+    cover: index < 12 ? 'cover' : '',
+  }));
+  assert.equal(list.filter((_, i) => i < legacy._coverLimit).length, list.length);
+  assert.equal(hasTruncatedCovers(id, [{ list, page: 1 }]), true);
+  assert.equal(hasTruncatedCovers('other', { list, page: 1 }), false);
+  list[12].cover = 'cover';
+  assert.equal(hasTruncatedCovers(id, { list, page: 1 }), false);
+});
+
+it('reserves capacity for other poster hosts and removes cancelled waiters', async () => {
+  const schedule = createPosterQueue();
+  const blocked = gate();
+  const started: string[] = [];
+  const abort = new AbortController();
+  const tasks = ['a', 'a', 'a', 'a', 'b', 'b', 'c'].map((host, index) =>
+    schedule(host, index === 3 ? abort.signal : new AbortController().signal, async () => {
+      started.push(host);
+      await blocked.wait;
+    }));
+  await setImmediate();
+  assert.deepEqual(started, ['a', 'a', 'a', 'b', 'b']);
+  abort.abort();
+  await assert.rejects(tasks[3], { name: 'AbortError' });
+  blocked.release();
+  await Promise.allSettled(tasks);
+  assert.deepEqual(started, ['a', 'a', 'a', 'b', 'b', 'c']);
+});
+
+it('lets newly scrolled cards pass slow rows without giving retries the extra slot', async () => {
+  let now = 0;
+  const schedule = createPosterQueue(() => now);
+  const { signal } = new AbortController();
+  const slow = gate();
+  const jobs = Array.from({ length: 3 }, () => schedule('host', signal, () => slow.wait));
+  const started: string[] = [];
+  now = 500;
+  const retry = schedule('host', signal, async () => started.push('retry'), true);
+  const next = schedule('host', signal, async () => started.push('new'));
+  await setImmediate();
+  assert.deepEqual(started, ['new']);
+  slow.release();
+  await Promise.all([...jobs, retry, next]);
+  assert.deepEqual(started, ['new', 'retry']);
+});
+
+it('releases a stalled poster on timeout and never retries after unmount', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controller = new AbortController();
+  const requests: AbortSignal[] = [];
+  t.mock.method(globalThis, 'fetch', (_url: string, options: RequestInit) => {
+    const signal = options.signal!;
+    requests.push(signal);
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const result = fetchPoster('https://a.test/a', 'http://127.0.0.1/proxy', controller.signal);
+  await setImmediate();
+  t.mock.timers.tick(2500);
+  await setImmediate();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].aborted, true);
+  assert.equal(requests[1].aborted, false);
+  controller.abort();
+  await assert.rejects(result, { name: 'AbortError' });
+  assert.equal(requests[1].aborted, true);
+  const pending = new AbortController();
+  const cancelled = fetchPoster('https://a.test/b', 'http://127.0.0.1/proxy', pending.signal);
+  await setImmediate();
+  pending.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  assert.equal(requests.length, 3);
+});
+
+it('retries transient poster failures once but rejects HTML and permanent errors immediately', async (t) => {
+  const responses = [
+    new Response(null, { status: 503 }),
+    new Response('payload', { headers: { 'content-type': 'image/png' } }),
+    new Response(null, { status: 403 }),
+    new Response('error', { headers: { 'content-type': 'text/html' } }),
+    new Response(null, { status: 502 }),
+    new Response(null, { status: 502 }),
+  ];
+  const stub = t.mock.method(globalThis, 'fetch', async () => responses.shift()!);
+  const load = () => fetchPoster('https://a.test/a', 'http://127.0.0.1/proxy', new AbortController().signal);
+  assert.equal((await load())?.size, 7);
+  assert.equal(stub.mock.calls.length, 2);
+  assert.equal(await load(), null);
+  assert.equal(await load(), null);
+  assert.equal(stub.mock.calls.length, 4);
+  assert.equal(await load(), null);
+  assert.equal(stub.mock.calls.length, 6);
+});
+
+it('gives the retry its own body timeout after a slow response header', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const headers = gate();
+  const body = gate();
+  let attempt = 0;
+  let retrySignal: AbortSignal | undefined;
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    if (++attempt === 1)
+      return new Response(null, { status: 503 });
+    retrySignal = options.signal!;
+    await headers.wait;
+    return new Response(new ReadableStream({
+      async start(stream) {
+        await body.wait;
+        stream.enqueue(new Uint8Array([1]));
+        stream.close();
+      },
+    }));
+  });
+  const result = fetchPoster('https://a.test', 'http://127.0.0.1/proxy', new AbortController().signal);
+  await setImmediate();
+  t.mock.timers.tick(9000);
+  headers.release();
+  await setImmediate();
+  t.mock.timers.tick(12000);
+  assert.equal(retrySignal?.aborted, false);
+  body.release();
+  assert.equal((await result)?.size, 1);
+});
 
 it('shares pending tasks, retries errors and isolates invalidated completions', async () => {
   const tasks = createSharedTask<string, boolean>();
@@ -195,6 +335,65 @@ it('limits simultaneous search work and only schedules failed channels once on d
   assert.equal(session.entries.value.filter(entry => entry.state === 'matches').length, 25);
 });
 
+it('skips separators without changing paragraph numbers or offsets in spoken text', () => {
+  const lines = ['前文.....', '……', '', '　— ✦ —　', '“.....好！”', '１２３', '...', 'A', '***'];
+  const textAt = (i: number) => lines[i];
+  assert.deepEqual(findSpeechParagraph(textAt, 0, 1), { index: 0, content: lines[0], offset: 1 });
+  assert.deepEqual(findSpeechParagraph(textAt, 0, 2), { index: 4, content: lines[4], offset: 0 });
+  assert.equal(findSpeechParagraph(textAt, 5)?.index, 5);
+  assert.equal(findSpeechParagraph(textAt, 6)?.index, 7);
+  assert.equal(findSpeechParagraph(textAt, 8), undefined);
+});
+
+it('does not request punctuation or return an empty speech result for caching', async () => {
+  const stream = new EventEmitter();
+  const options = { voice: 'test', voiceLocale: 'zh-CN' };
+  let requests = 0;
+  const client = {
+    async toStream() {
+      requests++;
+      return stream;
+    },
+    close() {},
+  };
+  for (const text of ['.....', '……', '　', '\u200B——！'])
+    assert.equal(await readVoiceStream(client, text, options), undefined);
+  assert.equal(requests, 0);
+  const pending = readVoiceStream(client, '正文', options);
+  await Promise.resolve();
+  stream.emit('end', []);
+  assert.equal(await pending, undefined);
+  assert.equal(requests, 1);
+});
+
+it('retries interrupted speech, limits attempts and cancels stale retries', { timeout: 3000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const audio = { blob: new Blob(['audio']), timeline: [] };
+  let attempts = 0;
+  const load = async () => ++attempts === 2 ? audio : undefined;
+  const pending = loadForPlayback(load, () => true);
+  await setImmediate();
+  t.mock.timers.tick(400);
+  assert.equal(await pending, audio);
+  assert.equal(attempts, 2);
+
+  let active = true;
+  const stopped = loadForPlayback(load, () => active);
+  await setImmediate();
+  active = false;
+  t.mock.timers.tick(400);
+  assert.equal(await stopped, undefined);
+  assert.equal(attempts, 3);
+
+  const failed = loadForPlayback(load, () => true);
+  await setImmediate();
+  t.mock.timers.tick(400);
+  await setImmediate();
+  t.mock.timers.tick(1200);
+  assert.equal(await failed, undefined);
+  assert.equal(attempts, 6);
+});
+
 it('combines audio chunks once and preserves word timing and byte offsets', async () => {
   const stream = new EventEmitter();
   const pending = readVoiceStream({
@@ -234,8 +433,8 @@ it('preserves recommendation objects while reconciling updates, new sources and 
   const stable = { item: { ...source.item, id: 'stable' }, list: ['saved'] };
   const updated = { item: { ...source.item, id: 'updated', code: 'old' } };
   const removed = { item: { ...source.item, id: 'removed' } };
-  const demo = { item: { ...source.item, id: 'testBook' } };
-  const current = [stable, updated, removed, demo];
+  const demo = { item: { ...source.item, id: 'testBook', code: 'test' } };
+  const current = [stable, updated, removed, demo, { item: { ...source.item, id: 'latest' } }];
   const items = [
     { ...source.item, id: 'added' },
     { ...updated.item, code: 'new' },
@@ -244,7 +443,7 @@ it('preserves recommendation objects while reconciling updates, new sources and 
   ];
   const changes = reconcileSourceList(current, items);
   assert.deepEqual(changes.added, ['added']);
-  assert.deepEqual(changes.removed, ['removed']);
+  assert.deepEqual(changes.removed, ['removed', 'latest']);
   assert.deepEqual(changes.updated, ['updated']);
   assert.equal(changes.sources[0], stable);
   assert.equal(stable.item.name, 'renamed');

@@ -1,11 +1,12 @@
 import type { PlaylistInfo, SongInfo, SongSource } from '@wuji-tauri/source-extension';
 import type { DownloadTask } from '../types';
-import { joinSongArtists } from '@wuji-tauri/components';
+import { joinSongArtists } from '@wuji-tauri/components/components/cards/song/index.ts';
 import pLimit from 'p-limit';
 import { sanitizePathName } from '@/utils';
 import { useSongCacheStore } from '../../songCacheStore';
 import { useSongStore } from '../../songStore';
 import { useStore } from '../../store';
+import { resolvePlaylistSongs } from '../selection';
 import { finishCollection, getAudioExtFromUrl, invokePlugin, isTaskRunning, TASK_PREFIX, uniqueCollectionName } from '../utils';
 
 export async function runMusicPlaylistFetcher(
@@ -47,31 +48,33 @@ export async function runMusicPlaylistFetcher(
       allSongs.push(...page.list.list);
     }
 
-    const totalCount = allSongs.length;
-    const currentTaskBefore = deps.getTasks().find(t => t.id === taskId);
-    if (currentTaskBefore && currentTaskBefore.totalChunks !== totalCount) {
-      // 更新总数量，防止进度显示错误（如 20/10 200%）
-      await deps.addTask({
-        ...currentTaskBefore,
-        totalChunks: totalCount,
-      });
-    }
-
+    const tasks = deps.getTasks();
+    const task = tasks.find(t => t.id === taskId);
+    if (!task || !isTaskRunning(tasks, taskId))
+      return;
     const nameCounters = new Map<string, number>();
-
-    // 并行处理下载
-    const limit = pLimit(3);
-    const promises = allSongs.map(async (song, index) => {
+    const { snapshot, entries } = resolvePlaylistSongs(allSongs, (song) => {
       const artists = joinSongArtists(song.artists);
       const songName = song.name || '未知歌曲';
       const baseName = sanitizePathName(
         artists ? `${songName} - ${artists}` : songName,
         { removeSpaces: false },
       );
-      const safeTitle = uniqueCollectionName(nameCounters, baseName);
+      return uniqueCollectionName(nameCounters, baseName);
+    }, task.extra?.songs);
 
+    const totalCount = entries.length;
+    if (task.totalChunks !== totalCount || task.extra?.songs !== snapshot) {
+      await deps.addTask({
+        ...task,
+        totalChunks: totalCount,
+        extra: { ...task.extra, songs: snapshot },
+      });
+    }
+    const limit = pLimit(3);
+    const promises = entries.map(async ({ song, title: safeTitle }, index) => {
       const currentTask = deps.getTasks().find(t => t.id === taskId);
-      if (currentTask?.completedChunks.includes(index))
+      if (!song || currentTask?.completedChunks.includes(index))
         return;
 
       return limit(async () => {

@@ -116,6 +116,7 @@ async fn record_chunk<R: Runtime>(
     id: &str,
     index: u32,
     added: u64,
+    path: &Path,
 ) -> Result<()> {
     let mut inner = manager.lock().await;
     let now = std::time::Instant::now();
@@ -126,6 +127,9 @@ async fn record_chunk<R: Runtime>(
     let task = inner.get_task_mut(id).ok_or(Error::TaskStopped)?;
     if task.status != TaskStatus::Downloading {
         return Err(Error::TaskStopped);
+    }
+    if index < 1_000_000 && task.category != Category::Book {
+        task.record_output(index, path);
     }
     task.chunk_progress.remove(&index);
     if index >= 1_000_000 || task.completed_chunks.insert(index) {
@@ -172,7 +176,7 @@ pub async fn append_collection_chunk<R: Runtime>(
         let source = app.path().app_cache_dir()?.join("song_cache");
         let bytes = super::http::copy_cached_song(&source, &name, &path).await?;
         set_collection_item_mtime(&path, index);
-        return record_chunk(&app, &manager, &task_id, index, bytes).await;
+        return record_chunk(&app, &manager, &task_id, index, bytes, &path).await;
     }
     let data = data.ok_or_else(|| Error::Other("缺少分片数据".into()))?;
     let (part, mut file) = open_part(&path).await?;
@@ -186,7 +190,7 @@ pub async fn append_collection_chunk<R: Runtime>(
         return Err(err);
     }
     set_collection_item_mtime(&path, index);
-    record_chunk(&app, &manager, &task_id, index, data.len() as u64).await
+    record_chunk(&app, &manager, &task_id, index, data.len() as u64, &path).await
 }
 
 pub async fn download_remote_chunk<R: Runtime>(
@@ -212,7 +216,7 @@ pub async fn download_remote_chunk<R: Runtime>(
     // 只复用已原子提交的文件，不把 .part 当成完整分片。
     if let Ok(meta) = fs::metadata(&path).await {
         if meta.is_file() && meta.len() > 0 {
-            return record_chunk(&app, &manager, &task_id, index, 0).await;
+            return record_chunk(&app, &manager, &task_id, index, meta.len(), &path).await;
         }
     }
     for attempt in 0..=3 {
@@ -277,7 +281,7 @@ pub async fn download_remote_chunk<R: Runtime>(
         match result {
             Ok(()) => {
                 set_collection_item_mtime(&path, index);
-                return record_chunk(&app, &manager, &task_id, index, 0).await;
+                return record_chunk(&app, &manager, &task_id, index, 0, &path).await;
             }
             Err(err) => {
                 let _ = fs::remove_file(&part).await;

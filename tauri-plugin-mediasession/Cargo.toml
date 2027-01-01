@@ -4,14 +4,18 @@ version = "0.1.0"
 authors = ["You"]
 description = ""
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.94"
 exclude = ["/examples", "/webview-dist", "/webview-src", "/node_modules"]
 links = "tauri-plugin-mediasession"
 
 [dependencies]
-tauri = { version = "2.1.0" }
+tauri = { version = "~2.13.1" }
 serde = "1.0"
 thiserror = "2"
 
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+windows = { version = "0.62", features = ["Media", "Storage_Streams", "Win32_System_WinRT", "Win32_UI_Shell"] }
+
 [build-dependencies]
-tauri-plugin = { version = "2.0.2", features = ["build"] }
+tauri-plugin = { version = "2.8.1", features = ["build"] }

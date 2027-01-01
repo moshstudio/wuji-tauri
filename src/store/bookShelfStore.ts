@@ -31,13 +31,15 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
   const historyKVStorage = createKVStore('bookHistoryStore');
   const historyStorage = historyKVStorage.storage;
 
-  // 书籍书架⬇️
+  // 监听到 book 和 lastReadChapter 的字段即可。目录整表替换，翻页进度由
+  // updateBookReadInfo 写入 lastReadChapter，无需为每一章创建监听。
   const bookShelf = useAccountData<BookShelf[]>(
     SyncTypes.BookShelf,
     'bookShelf',
     [{ ...defaultShelfMeta('books'), books: [] }],
     storage,
     1000,
+    5,
   );
 
   // 阅读历史
@@ -47,6 +49,7 @@ export const useBookShelfStore = defineStore('bookShelfStore', () => {
     [],
     historyStorage,
     1000,
+    3,
   );
 
   const createBookShelf = (name: string) => {

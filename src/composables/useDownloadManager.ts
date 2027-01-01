@@ -4,8 +4,9 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { getSourceTypeTheme } from '@wuji-tauri/components';
 import { showToast } from 'vant';
 import { computed, onMounted, ref, watch } from 'vue';
-import { useDownloadStore } from '@/store';
+import { useDownloadStore, useSubscribeSourceStore } from '@/store';
 import { downloadPercent, downloadState, groupDownloads, matchesDownload, remainingTime } from '@/store/download/progress';
+import { SourceType } from '@/types';
 import { bytesToSize } from '@/utils';
 
 export function useDownloadManager() {
@@ -81,16 +82,25 @@ export function useDownloadManager() {
   }
   const getRemainingTime = (task: DownloadTask) => remainingTime(task, isCollectionTask(task));
 
-  async function handleAction(task: DownloadTask) {
+  async function handleAction(task: DownloadTask, enableSourceId?: string) {
     if (acting.value.has(task.id) || retrying.value)
       return;
     acting.value.add(task.id);
     try {
       const status = downloadState(task.status);
-      if (status === 'downloading' || status === 'pending')
+      if (status === 'downloading' || status === 'pending') {
         await downloadStore.pauseTask(task.id);
-      else if (status === 'paused' || status === 'failed')
-        showToast(await downloadStore.resumeTask(task.id) ? '任务已提交' : '暂时无法继续，请稍后重试');
+      }
+      else if (status === 'paused' || status === 'failed') {
+        const issue = downloadStore.getVideoResumeIssue(task);
+        if (issue?.kind === 'disabled' && enableSourceId === issue.sourceId) {
+          // 只响应明确的启用操作。订阅管理负责权限提示、同步开关并重新加载该源。
+          if (!useSubscribeSourceStore().enableSubscribeItemById(issue.sourceId, SourceType.Video))
+            return;
+        }
+        const submitted = await downloadStore.resumeTask(task.id);
+        showToast(submitted ? '任务已提交' : downloadStore.getVideoResumeIssue(task)?.message || '暂时无法继续，请稍后重试');
+      }
     }
     catch {
       showToast('任务操作失败，请稍后重试');
@@ -170,11 +180,15 @@ export function useDownloadManager() {
     retrying.value = true;
     try {
       let count = 0;
+      let disabled = 0;
       for (const task of targets) {
         try {
           if (action === 'pause') {
             await downloadStore.pauseTask(task.id);
             count++;
+          }
+          else if (downloadStore.getVideoResumeIssue(task)?.kind === 'disabled') {
+            disabled++;
           }
           else if (await downloadStore.resumeTask(task.id)) {
             count++;
@@ -184,7 +198,8 @@ export function useDownloadManager() {
           // 单个任务失败时继续处理后续项。
         }
       }
-      showToast(`${action === 'pause' ? '已暂停' : '已提交'} ${count}/${targets.length} 个任务`);
+      const summary = `${action === 'pause' ? '已暂停' : '已提交'} ${count}/${targets.length} 个任务`;
+      showToast(disabled ? `${summary}，${disabled} 个任务的原视频源已禁用，请单独启用` : summary);
     }
     finally {
       retrying.value = false;

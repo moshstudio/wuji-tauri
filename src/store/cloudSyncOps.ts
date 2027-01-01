@@ -5,6 +5,7 @@ import {
   getOrCreateDeviceId,
 } from '@wuji-tauri/sync';
 import { nanoid } from 'nanoid';
+import { shallowRef } from 'vue';
 import { mapShelfEntry } from '@/utils/shelfIdentity';
 
 const browserStorage = {
@@ -40,10 +41,19 @@ const browserStorage = {
   },
 };
 
+export const pendingSummary = shallowRef({ total: 0, removals: 0, saved: true });
+
 let dirtyNotifier: (() => void) | null = null;
 
 const queue = createPendingQueue({
-  storage: browserStorage,
+  storage: {
+    getItem: browserStorage.getItem,
+    setItem: (key, value) => localStorage.setItem(key, value),
+    removeItem: key => localStorage.removeItem(key),
+  },
+  onQueueChange: (ops, saved) => {
+    pendingSummary.value = { total: ops.length, removals: ops.filter(op => op.op.startsWith('remove')).length, saved };
+  },
   randomId: () => nanoid(),
   getDeviceId: () => getOrCreateDeviceId(browserStorage, nanoid),
   onDirty: () => dirtyNotifier?.(),
@@ -63,6 +73,7 @@ export function setCloudSyncDirtyNotifier(fn: (() => void) | null) {
 }
 
 export const batchEnqueue = queue.batchEnqueue;
+export const discardReplacedOps = queue.discardReplacedOps;
 
 export function enqueueOp(op: CloudSyncOp) {
   return queue.enqueueOp(op.payload ? { ...op, payload: mapShelfEntry(op.type, op.payload, true) } : op);

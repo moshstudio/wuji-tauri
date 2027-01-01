@@ -185,7 +185,7 @@ export function useSongPlayback(original: Ref<SongInfo>, sources: Ref<SongSource
     }
   }
 
-  async function activate(item: PreparedSong, mode: PlaybackSource['mode'], signal: AbortSignal) {
+  async function activate(item: PreparedSong, mode: PlaybackSource['mode'], signal: AbortSignal, resumeAt?: number) {
     const audio = player.value;
     if (!audio || signal.aborted)
       return false;
@@ -195,8 +195,9 @@ export function useSongPlayback(original: Ref<SongInfo>, sources: Ref<SongSource
     const next = URL.createObjectURL(blob);
     try {
       audio.src = next;
-      if (time > 0 && time < duration - 1 && !trial && !active.value?.trial)
-        audio.currentTime = time;
+      const position = resumeAt ?? time;
+      if (position > 0 && position < duration - 1 && !trial && (resumeAt != null || !active.value?.trial))
+        audio.currentTime = position;
       await audio.play();
       if (signal.aborted)
         return false;
@@ -240,7 +241,7 @@ export function useSongPlayback(original: Ref<SongInfo>, sources: Ref<SongSource
     }
   }
 
-  async function start(manual?: SongInfo) {
+  async function start(manual?: SongInfo, resumeAt?: number) {
     cancel();
     controller = new AbortController();
     const { signal } = controller;
@@ -281,7 +282,7 @@ export function useSongPlayback(original: Ref<SongInfo>, sources: Ref<SongSource
     };
     const result = await trySongSources(song, ids, prepare, (item) => {
       const mode = manual || (!saved?.auto && sameMedia(item.song, saved)) ? 'manual' : sameMedia(item.song, song) ? 'original' : 'auto';
-      return activate(item, mode, signal);
+      return activate(item, mode, signal, resumeAt);
     }, () => !signal.aborted, skip, saved?.auto ? undefined : saved?.sourceId);
     if (signal.aborted)
       return 'cancelled';

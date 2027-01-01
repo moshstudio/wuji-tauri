@@ -1,90 +1,30 @@
-import type { FetchWebviewResult } from 'tauri-plugin-mywebview-api';
-import {
-  fetchWebview as _fetchWebview,
+import { invoke } from '@tauri-apps/api/core';
+import { createWebviewFetcher, stopWebviewRequests } from '@wuji-tauri/source-extension/utils/webviewQueue.ts';
 
-} from 'tauri-plugin-mywebview-api';
+export type { FetchWebviewResult } from 'tauri-plugin-mywebview-api';
 
-export type { FetchWebviewResult };
-
-// 信号量类，用于控制并发数量
-class Semaphore {
-  private permits: number;
-  private waiting: Array<{ resolve: () => void; timeoutId: NodeJS.Timeout }>
-    = [];
-
-  constructor(permits: number) {
-    this.permits = permits;
-  }
-
-  async acquire(timeoutMs: number): Promise<boolean> {
-    if (this.permits > 0) {
-      this.permits--;
-      return Promise.resolve(true);
-    }
-
-    return new Promise<boolean>((resolve) => {
-      const timeoutId = setTimeout(() => {
-        const index = this.waiting.findIndex(
-          item => item.timeoutId === timeoutId,
-        );
-        if (index !== -1) {
-          this.waiting.splice(index, 1);
-          resolve(false);
-        }
-      }, timeoutMs);
-
-      this.waiting.push({
-        resolve: () => {
-          clearTimeout(timeoutId);
-          resolve(true);
-        },
-        timeoutId,
-      });
-    });
-  }
-
-  release(): void {
-    this.permits++;
-    if (this.waiting.length > 0) {
-      const next = this.waiting.shift();
-      if (next) {
-        this.permits--;
-        next.resolve();
-      }
-    }
-  }
-}
-
-// 创建最大并发数为3的信号量实例
-const semaphore = new Semaphore(3);
-
-export async function fetchWebview(
-  url: string,
-  options?: {
-    timeout?: number;
-    waitForResources?:
-      | 'video'
-      | 'audio'
-      | 'image'
-      | 'xhr'
-      | 'fetch'
-      | Array<'video' | 'audio' | 'image' | 'xhr' | 'fetch'>;
-    useSavedCookie?: boolean;
-  },
-): Promise<FetchWebviewResult | null> {
-  const acquired = await semaphore.acquire(20000);
-
-  if (!acquired) {
-    throw new Error('等待超时，无法获取执行许可');
-  }
-
+// 在主窗口销毁前收完后台请求的响应，否则 WebView2 会投递到已失效的 HWND。
+export async function shutdownWebviews() {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await _fetchWebview(url, options);
+    await Promise.race([
+      Promise.all([stopWebviewRequests(), invoke('plugin:mywebview|shutdown')]),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('等待后台 WebView 退出超时')), 3000);
+      }),
+    ]);
+  }
+  catch (error) {
+    console.warn('关闭后台 WebView 失败', error);
   }
   finally {
-    semaphore.release();
+    clearTimeout(timer);
   }
 }
+
+export const fetchWebview = createWebviewFetcher(3, 20000, () => {
+  throw new Error('等待超时，无法获取执行许可');
+});
 
 /** @deprecated 使用 fetchWebview */
 export const fetWebview = fetchWebview;

@@ -34,6 +34,8 @@ export async function resolveUrlViaWebview(
   signal?: AbortSignal,
   timeout = 15,
 ): Promise<string | null> {
+  if (signal?.aborted)
+    return null;
   const ret = await fetchWebview(originalUrl, {
     timeout,
     waitForResources: 'video',

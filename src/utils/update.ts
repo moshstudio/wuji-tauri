@@ -82,7 +82,7 @@ async function getAndroidUpdateFile(): Promise<{
     };
   };
 }> {
-  const url = 'https://wuji.moshangwangluo.com/wuji/updater_android.json';
+  const url = 'https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/updater_android.json';
   const response = await fetch(url);
   const json = await response.json();
   return json;

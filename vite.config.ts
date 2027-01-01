@@ -5,7 +5,7 @@ import { VantResolver } from '@vant/auto-import-resolver';
 import Vue from '@vitejs/plugin-vue';
 import AutoImport from 'unplugin-auto-import/vite';
 import Components from 'unplugin-vue-components/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, normalizePath } from 'vite';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
 
 const host = process.env.TAURI_DEV_HOST;
@@ -57,6 +57,9 @@ export default defineConfig(async () => ({
     port: 1420,
     strictPort: true,
     host: host || false,
+    warmup: {
+      clientFiles: ['./src/main.ts', './src/styles/index.css', './src/views/tabbar/index.vue', './src/views/home/index.vue'],
+    },
     hmr: host
       ? {
           protocol: 'ws',
@@ -67,14 +70,41 @@ export default defineConfig(async () => ({
     watch: {
       // 3. tell vite to ignore watching `src-tauri`
       ignored: [
+        // Windows 下监听 Rust 编译产物会阻塞首屏模块的转换和响应。
+        '**/target/**',
+        '**/.history/**',
+        '**/.venv/**',
+        `${normalizePath(path.resolve(__dirname, 'tmp'))}/**`,
         '**/src-tauri/**',
-        '**/tauri-plugin-commands/**',
-        '**/tauri-plugin-mediasession/**',
-        '**/tauri-plugin-webview/**',
+        '**/tauri-plugin-*/android/**',
+        '**/tauri-plugin-*/src/**',
       ],
     },
   },
   optimizeDeps: {
+    entries: ['index.html'],
+    // Vant 组件由插件注入，入口扫描看不到这些首屏依赖。
+    include: [
+      'vant/es',
+      ...[
+        'action-sheet',
+        'button',
+        'cell',
+        'cell-group',
+        'checkbox',
+        'config-provider',
+        'dialog',
+        'icon',
+        'loading',
+        'popover',
+        'popup',
+        'sidebar',
+        'sidebar-item',
+        'tabbar',
+        'tabbar-item',
+        'tag',
+      ].map(name => `vant/es/${name}/style/index`),
+    ],
     exclude: [
       'tauri-plugin-commands-api',
       'tauri-plugin-mediasession-api',

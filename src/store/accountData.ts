@@ -1,6 +1,6 @@
 import type { SyncTypes } from '@wuji-tauri/sync';
 import type { Ref } from 'vue';
-import { nextTick, ref, watch } from 'vue';
+import { nextTick, ref, toRaw, watch } from 'vue';
 
 interface Storage {
   getItem: (key: string) => Promise<string | null>;
@@ -65,7 +65,7 @@ function cancel(entry: Entry) {
 // 捕获写入时的账号和快照，串行提交同一个键，避免慢写覆盖新数据。
 function save(entry: Entry, owner: string) {
   cancel(entry);
-  const value = JSON.stringify(entry.state.value);
+  const value = JSON.stringify(toRaw(entry.state.value));
   const write = entry.writes.catch(() => {}).then(async () => {
     await entry.storage.setItem(`${owner}:${entry.key}`, value);
     await entry.storage.flush();
@@ -74,7 +74,14 @@ function save(entry: Entry, owner: string) {
   return write;
 }
 
-export function useAccountData<T>(type: SyncTypes, key: string, initial: T, storage: Storage, delay: number): Ref<T> {
+export function useAccountData<T>(
+  type: SyncTypes,
+  key: string,
+  initial: T,
+  storage: Storage,
+  delay: number,
+  deep: true | number = true,
+): Ref<T> {
   const state = ref(initial) as Ref<T>;
   const entry: Entry = { key, type, state, storage, initial: JSON.stringify(initial), writes: Promise.resolve() };
   entries.push(entry);
@@ -85,7 +92,7 @@ export function useAccountData<T>(type: SyncTypes, key: string, initial: T, stor
     entry.timer = setTimeout(() => {
       void save(entry, scope).catch(error => console.error('保存本地数据失败', error));
     }, delay);
-  }, { deep: true });
+  }, { deep });
   return state;
 }
 
@@ -132,8 +139,10 @@ export function switchAccount(userId?: string, confirmImport?: () => Promise<boo
     const rows = await Promise.all(entries.map(async (entry) => {
       const { storage, key, initial } = entry;
       const scopedKey = `${target}:${key}`;
-      const existing = await storage.getItem(scopedKey);
-      const legacy = !scope ? await storage.getItem(key) : null;
+      const [existing, legacy] = await Promise.all([
+        storage.getItem(scopedKey),
+        !scope ? storage.getItem(key) : null,
+      ]);
       const raw = existing ?? legacy;
       return { entry, scopedKey, legacy, raw, value: parse(raw ?? initial, initial) };
     }));

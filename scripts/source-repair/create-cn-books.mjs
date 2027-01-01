@@ -1,14 +1,15 @@
+import { existsSync } from 'node:fs';
 /**
  * 上传 fixed-create 下的国内书籍源到小说new 包。
  * 默认 dry-run；--execute 才 POST。
  */
-import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
+import { apiPatch, apiPost } from './lib/api.mjs';
 import { extractAccessToken } from './lib/token.mjs';
-import { apiPost, apiPatch } from './lib/api.mjs';
 
 const RUN_DATE = process.env.SOURCE_REPAIR_DATE || '2026-11-26';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,10 +21,12 @@ const LOG_PATH = path.join(OUT_ROOT, 'create-books-upload-log.json');
 const execute = process.argv.includes('--execute');
 
 async function main() {
-  if (!existsSync(CREATE_DIR)) throw new Error(`缺少 ${CREATE_DIR}`);
-  const files = (await readdir(CREATE_DIR)).filter((f) => f.endsWith('.js'));
+  if (!existsSync(CREATE_DIR))
+    throw new Error(`缺少 ${CREATE_DIR}`);
+  const files = (await readdir(CREATE_DIR)).filter(f => f.endsWith('.js'));
   const token = await extractAccessToken();
-  if (!token) throw new Error('无 accessToken');
+  if (!token)
+    throw new Error('无 accessToken');
 
   console.log(execute ? `[create-books] EXECUTE ${files.length}` : `[create-books] DRY-RUN ${files.length}`);
   const log = { startedAt: new Date().toISOString(), execute, entries: [] };
@@ -55,7 +58,8 @@ async function main() {
       entry.status = 'ok';
       entry.newContentId = created?._id || created?.id;
       console.log(`  OK ${contentName} -> ${entry.newContentId}`);
-    } catch (err) {
+    }
+    catch (err) {
       entry.status = 'error';
       entry.error = err instanceof Error ? err.message : String(err);
       console.error(`  FAIL ${contentName}: ${entry.error}`);
@@ -74,7 +78,8 @@ async function main() {
         await apiPatch(`source-content/${id}`, token, { name });
         console.log(`  RENAME ${id} -> ${name}`);
         log.entries.push({ status: 'renamed', contentId: id, contentName: name });
-      } catch (err) {
+      }
+      catch (err) {
         console.error(`  RENAME FAIL ${id}:`, err instanceof Error ? err.message : err);
       }
     }

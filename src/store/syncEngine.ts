@@ -4,13 +4,18 @@ import {
   backoffMs,
   canUseCloudSync,
   debounceDelayMs,
+  FOREGROUND_POLL_MS,
   isStructureOp,
   mapPhaseToStatus,
   missingLocalOps,
+  PATCH_MAX_BYTES,
+  patchBatches,
+  readSyncPages,
   resolvePatchReceipt,
   resolvePullTypes,
   shouldSkipDirtyCycle,
   statusDetailForPhase,
+  SYNC_TYPE_LABELS,
   SyncTypes,
 } from '@wuji-tauri/sync';
 import { computed, ref } from 'vue';
@@ -32,11 +37,18 @@ export type CloudSyncStatus = 'idle' | 'syncing' | 'error';
 type Server = Pick<ReturnType<typeof useServerStore>, 'userInfo' | 'hasFeature' | 'syncPatchSilent' | 'syncChangesSilent'>;
 type Data = Pick<typeof import('@/utils/cloudSyncApply'), 'getTypeData' | 'applyEntityChanges' | 'applyPatchConflicts'>;
 
+const progressTypes = {
+  book: [SyncTypes.BookShelf, SyncTypes.BookHistory],
+  comic: [SyncTypes.ComicShelf, SyncTypes.ComicHistory],
+  video: [SyncTypes.VideoShelf, SyncTypes.VideoHistory],
+};
+
 export function createSyncEngine(serverStore: Server, { getTypeData, applyEntityChanges, applyPatchConflicts }: Data) {
   let structureTimer: ReturnType<typeof setTimeout> | null = null;
   let progressTimer: ReturnType<typeof setTimeout> | null = null;
   let backoffTimer: ReturnType<typeof setTimeout> | null = null;
-  let inflight = false;
+  let inflight: Promise<boolean> | undefined;
+  let flushRequested = false;
   let dirtyWhileInflight = false;
   let backoffIndex = 0;
   let lifecycleBound = false;
@@ -74,7 +86,10 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
   };
 
   const canSchedule = () => !backoffTimer && gatesOpen();
-  const enabledPending = () => peekPendingOps().filter(op => settings().isTypeEnabled(op.type));
+  // 超限条目保留在待传队列，修改后会生成新的操作 ID。其余进度照常调度。
+  const oversized = new Set<string>();
+  const enabledPending = () => peekPendingOps().filter(op =>
+    settings().isTypeEnabled(op.type) && !oversized.has(op.clientMutationId || ''));
   const hasPendingOps = () => enabledPending().length > 0;
 
   const setPhase = (next: CloudSyncPhase, reason?: CloudSyncReason) => {
@@ -96,18 +111,25 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
   };
 
   function pendingTypesOf(): SyncTypes[] {
-    const syncSettings = settings();
-    return [...new Set(
-      peekPendingOps()
-        .filter(op => syncSettings.isTypeEnabled(op.type))
-        .map(op => op.type),
-    )];
+    return [...new Set(enabledPending().map(op => op.type))];
+  }
+
+  // 长队列避开服务端每秒 15 次、每分钟 300 次的频率限制。短批次不额外等待。
+  function paceTransfer() {
+    let count = 0;
+    let last = 0;
+    return () => {
+      const now = Date.now();
+      const delay = ++count > 5 ? Math.max(0, Math.min(225, 225 - (now - last))) : 0;
+      last = now + delay;
+      return delay;
+    };
   }
 
   async function pushPending(): Promise<boolean> {
     const syncSettings = settings();
     const ops = snapshotPendingOps().filter(op =>
-      syncSettings.isTypeEnabled(op.type),
+      syncSettings.isTypeEnabled(op.type) && !oversized.has(op.clientMutationId || ''),
     );
     if (!ops.length)
       return true;
@@ -116,22 +138,32 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
     try {
       // 上传快照也必须先写盘，避免退出后只留下已确认的队列。
       await flushAccountData([...new Set(ops.map(op => op.type))]);
-      if (gen !== sessionGen || !gatesOpen() || ops.some(op => !syncSettings.isTypeEnabled(op.type)))
-        return false;
-      const result = await serverStore.syncPatchSilent(ops);
-      if (gen !== sessionGen)
-        return false;
-      if (!result?.ok)
-        return false;
-
-      const receipt = resolvePatchReceipt(ops, result);
-      if (!receipt)
-        return false;
-      // 冲突是服务端已裁决的操作。先落盘，再确认对应快照，保留请求期间的新修改。
-      await runApplyingRemote(() => applyPatchConflicts(receipt.conflicts, receipt.ids, () => gen === sessionGen));
-      if (gen !== sessionGen)
-        return false;
-      ackMutationIds([...receipt.ids]);
+      const pace = paceTransfer();
+      for (const batch of patchBatches(ops)) {
+        const delay = pace();
+        if (delay)
+          await new Promise(resolve => setTimeout(resolve, delay));
+        if (gen !== sessionGen || !gatesOpen() || batch.ops.some(op => !syncSettings.isTypeEnabled(op.type)))
+          return false;
+        if (batch.bytes > PATCH_MAX_BYTES) {
+          const id = batch.ops[0].clientMutationId;
+          if (!id)
+            return false;
+          oversized.add(id);
+          continue;
+        }
+        const result = await serverStore.syncPatchSilent(batch.ops);
+        if (gen !== sessionGen || !result?.ok)
+          return false;
+        const receipt = resolvePatchReceipt(batch.ops, result);
+        if (!receipt)
+          return false;
+        // 逐批落盘和确认。下一批失败时只重发尚未确认的操作。
+        await runApplyingRemote(() => applyPatchConflicts(receipt.conflicts, receipt.ids, () => gen === sessionGen));
+        if (gen !== sessionGen)
+          return false;
+        ackMutationIds([...receipt.ids]);
+      }
       return true;
     }
     catch (error) {
@@ -150,7 +182,15 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
     }));
 
     const gen = sessionGen;
-    const response = await serverStore.syncChangesSilent(requests);
+    const pace = paceTransfer();
+    const response = await readSyncPages(types, async (after) => {
+      const delay = pace();
+      if (delay)
+        await new Promise(resolve => setTimeout(resolve, delay));
+      if (gen !== sessionGen || !gatesOpen() || types.some(type => !syncSettings.isTypeEnabled(type)))
+        return false;
+      return serverStore.syncChangesSilent(requests, after);
+    });
     if (gen !== sessionGen)
       return false;
     if (!gatesOpen() || response === false)
@@ -182,31 +222,40 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
 
   /**
    * lifecycle/manual: pull(enabled) → merge → push
-   * dirty/retry: 无 pending 则 no-op；否则 pull(pendingTypes) → merge → push
+   * 已完成首次拉取的纯进度批次可直接提交，由服务端回执处理冲突。
+   * 首次同步、结构变更和失败重试仍然先拉取再合并。
    */
-  async function syncCycle(
+  function syncCycle(
     reason: CloudSyncReason = 'manual',
+    requested?: SyncTypes[],
   ): Promise<boolean> {
     if (phase.value === 'PausedManual')
-      return false;
-    if (reason === 'lifecycle' || reason === 'manual')
+      return Promise.resolve(false);
+    if (!requested && (reason === 'lifecycle' || reason === 'manual'))
       pullAllPending = true;
     if (backoffTimer) {
       if (reason !== 'manual')
-        return false;
+        return Promise.resolve(false);
       clearTimeout(backoffTimer);
       backoffTimer = null;
     }
     if (inflight) {
       dirtyWhileInflight = true;
-      return false;
+      return Promise.resolve(false);
     }
-    if (pullAllPending && reason !== 'manual')
-      reason = 'lifecycle';
+    if (pullAllPending) {
+      requested = undefined;
+      if (reason !== 'manual')
+        reason = 'lifecycle';
+    }
     pullAllPending = false;
-    const gen = sessionGen;
-    inflight = true;
+    flushRequested = false;
     dirtyWhileInflight = false;
+    inflight = runCycle(reason, requested, sessionGen);
+    return inflight;
+  }
+
+  async function runCycle(reason: CloudSyncReason, requested: SyncTypes[] | undefined, gen: number) {
     try {
       const storesLoaded = await waitForLocalStores();
       if (gen !== sessionGen)
@@ -233,12 +282,19 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
         return true;
       }
 
-      const pullTypes = resolvePullTypes(reason, enabled, pendingTypesOf());
-
-      setPhase('Pulling', reason);
+      const pending = pendingTypesOf();
+      const progressOnly = reason === 'dirty' && !requested
+        && pending.every(t => syncSettings.isInitialSyncDone(t) && syncSettings.getCursor(t) !== undefined)
+        && enabledPending().every(op => !isStructureOp(op.op, op.type));
+      const pullTypes = progressOnly
+        ? []
+        : requested
+          ? enabled.filter(t => requested.includes(t) || pending.includes(t))
+          : resolvePullTypes(reason, enabled, pending);
       clearPushTimers();
 
       if (pullTypes.length) {
+        setPhase('Pulling', reason);
         const okPull = await pullIncremental(pullTypes);
         if (gen !== sessionGen)
           return false;
@@ -249,9 +305,8 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
           syncSettings.markSyncError(statusDetail.value);
           return false;
         }
+        setPhase('Merging', reason);
       }
-
-      setPhase('Merging', reason);
 
       if (hasPendingOps()) {
         setPhase('Pushing', reason);
@@ -271,9 +326,24 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
           syncSettings.markInitialSyncDone(type);
       }
       backoffIndex = 0;
+      if (oversized.size) {
+        const pending = peekPendingOps();
+        const live = new Set(pending.map(op => op.clientMutationId));
+        for (const id of oversized) {
+          if (!live.has(id))
+            oversized.delete(id);
+        }
+        const large = pending.find(op => syncSettings.isTypeEnabled(op.type) && oversized.has(op.clientMutationId || ''));
+        if (large) {
+          setPhase('Backoff');
+          statusDetail.value = `${SYNC_TYPE_LABELS[large.type]}有单条数据超过 12 MB，已保留在本机，请缩小后再同步`;
+          syncSettings.markSyncError(statusDetail.value);
+          return false;
+        }
+      }
       setPhase('Idle');
-      statusDetail.value = '已同步';
-      syncSettings.markSyncSuccess();
+      statusDetail.value = pullTypes.length ? '已同步' : '进度已上传';
+      syncSettings.markSyncSuccess(pullTypes.length === enabled.length);
       return true;
     }
     catch (error) {
@@ -288,9 +358,11 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
     }
     finally {
       if (gen === sessionGen) {
-        inflight = false;
+        inflight = undefined;
         if (pullAllPending && canSchedule())
           void syncCycle('lifecycle');
+        else if (flushRequested && hasPendingOps() && canSchedule())
+          void syncCycle('dirty');
         else if ((dirtyWhileInflight || hasPendingOps()) && canSchedule())
           scheduleFlush();
       }
@@ -298,7 +370,28 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
   }
 
   async function flushNow(): Promise<boolean> {
+    if (inflight)
+      flushRequested = true;
     return syncCycle('dirty');
+  }
+
+  // 切回前台时的拉取可能早于另一台设备提交进度。串行补查对应的收藏和历史，
+  // 同时保留其他待上传类型的先拉后推顺序。
+  async function refreshProgress(kind: keyof typeof progressTypes) {
+    const gen = sessionGen;
+    const types = progressTypes[kind];
+    if (!canSchedule() || (typeof navigator !== 'undefined' && navigator.onLine === false))
+      return false;
+    if (!types.some(t => settings().isTypeEnabled(t)))
+      return false;
+    for (let running = inflight; running; running = inflight) {
+      await running;
+      if (gen !== sessionGen)
+        return false;
+    }
+    if (gen !== sessionGen || !canSchedule())
+      return false;
+    return syncCycle('lifecycle', types);
   }
 
   function scheduleFlush() {
@@ -311,7 +404,7 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
       return;
     }
 
-    const hasStructure = enabledPending().some(op => isStructureOp(op.op));
+    const hasStructure = enabledPending().some(op => isStructureOp(op.op, op.type));
     const delay = debounceDelayMs(hasStructure);
 
     if (hasStructure) {
@@ -384,7 +477,7 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
 
     const flushIfPending = () => {
       if (hasPendingOps() && gatesOpen())
-        void syncCycle('dirty');
+        void flushNow();
     };
 
     document.addEventListener('visibilitychange', () => {
@@ -403,7 +496,7 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
     window.setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine && canSchedule() && !inflight)
         void syncCycle('lifecycle');
-    }, 90000);
+    }, FOREGROUND_POLL_MS);
     window.addEventListener('pagehide', flushIfPending);
     window.addEventListener('beforeunload', flushIfPending);
   };
@@ -419,8 +512,10 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
 
   const onSessionChanged = () => {
     sessionGen += 1;
+    oversized.clear();
     pullAllPending = false;
-    inflight = false;
+    inflight = undefined;
+    flushRequested = false;
     dirtyWhileInflight = false;
     backoffIndex = 0;
     clearPushTimers();
@@ -457,6 +552,7 @@ export function createSyncEngine(serverStore: Server, { getTypeData, applyEntity
     canUseSync,
     notifyDirty: scheduleFlush,
     flushNow,
+    refreshProgress,
     scheduleFlush,
     syncCycle,
     syncNow,

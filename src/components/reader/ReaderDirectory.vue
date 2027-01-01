@@ -4,6 +4,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import ContentState from '@/components/ContentState.vue';
 import { useBookChapterStore } from '@/store';
 import { chapterPages } from '@/utils/chapterDirectory';
+import { scrollToCenter, vSwap } from '@/utils/motion';
 
 const props = defineProps<{
   chapters?: BookChapter[];
@@ -32,12 +33,12 @@ watch(items, () => {
   if (list.value)
     list.value.scrollTop = 0;
 });
-async function locate() {
+async function locate(smooth = false) {
   query.value = '';
   await nextTick();
   page.value = currentPage();
   await nextTick();
-  list.value?.querySelector('[aria-current="step"]')?.scrollIntoView({ block: 'center' });
+  scrollToCenter(list.value?.querySelector('[aria-current="step"]'), smooth);
 }
 function select(chapter: BookChapter) {
   show.value = false;
@@ -55,9 +56,9 @@ function select(chapter: BookChapter) {
         目录 <span class="media-count ml-1">{{ matches.count }}</span>
       </h2>
       <button class="media-action" @click="reverse = !reverse">
-        <van-icon :name="reverse ? 'descending' : 'ascending'" />{{ reverse ? '倒序' : '正序' }}
+        <van-icon :key="Number(reverse)" class="media-reveal" :name="reverse ? 'descending' : 'ascending'" />{{ reverse ? '倒序' : '正序' }}
       </button>
-      <button v-if="current" class="media-action" @click="locate">
+      <button v-if="current" class="media-action" @click="locate(true)">
         <van-icon name="location-o" />定位
       </button>
       <button class="media-action" aria-label="关闭目录" @click="show = false">
@@ -73,7 +74,7 @@ function select(chapter: BookChapter) {
     <van-tabs v-if="matches.pages.length > 1" v-model:active="page" shrink :ellipsis="false">
       <van-tab v-for="(group, index) in matches.pages" :key="index" :name="index" :title="group.label" />
     </van-tabs>
-    <div ref="list" class="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+    <div ref="list" v-swap="[page, reverse, query]" class="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
       <ContentState v-if="!chapters?.length" title="暂无章节" />
       <ContentState v-else-if="!matches.count" title="没有匹配的章节" action="清除搜索" @action="query = ''" />
       <button

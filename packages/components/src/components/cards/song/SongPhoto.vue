@@ -21,7 +21,7 @@ withDefaults(defineProps<{
     :aria-label="[(isPlaying && isPlayingSong) ? '暂停' : '播放', name].join(' ')"
     @click.stop="isPlaying && isPlayingSong ? pause() : play()" @dblclick.stop
   >
-    <LoadImage :width="width" :height="height" fit="cover" :src="photoUrl || ''" :headers="headers" lazy-load>
+    <LoadImage :width="width" :height="height" fit="cover" :src="photoUrl || ''" :headers="headers" lazy-load reveal-cover>
       <template #loading>
         <van-icon name="music-o" size="22" />
       </template>

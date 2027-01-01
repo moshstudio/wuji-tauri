@@ -110,9 +110,27 @@ impl<R: Runtime> Commands<R> {
             .map_err(Into::into)
     }
     pub async fn save_file(&self, payload: SaveFileRequest) -> crate::Result<BoolResponse> {
-        self
-            .0
+        self.0
             .run_mobile_plugin("saveFile", payload)
+            .map_err(Into::into)
+    }
+
+    #[cfg(target_os = "android")]
+    pub async fn open_download(
+        &self,
+        path: &std::path::Path,
+        open_file: bool,
+    ) -> crate::Result<()> {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OpenDownload<'a> {
+            path: &'a std::path::Path,
+            open_file: bool,
+        }
+
+        self.0
+            .run_mobile_plugin_async("openDownload", OpenDownload { path, open_file })
+            .await
             .map_err(Into::into)
     }
 

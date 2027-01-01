@@ -265,17 +265,6 @@
   padding-top: 8px;
 }
 
-.media-page .van-back-top .van-icon-arrow-up {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  color: var(--van-text-color);
-  background: var(--van-background-2);
-  border: 1px solid var(--media-outline);
-  border-radius: 50%;
-}
-
 .media-selection-bar {
   display: flex;
   flex: none;
@@ -302,12 +291,17 @@
 
 .poster-more {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
   width: var(--media-control-height);
   height: var(--media-control-height);
-  background: #15192099;
+  /* 只缩小圆形底色，保留完整的点击区域。 */
+  padding: 4px;
+  background: #15192099 content-box;
   color: white;
+  font-size: 16px;
   border-radius: 50%;
 }
 

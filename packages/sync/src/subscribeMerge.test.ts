@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test'; // eslint-disable-line test/no-import-node-test -- 仓库测试用 node:test，未安装 vitest
+import { describe, it } from 'node:test';
 import {
   applySubscribeDelete,
   applySubscribeUpsert,
@@ -140,6 +140,15 @@ describe('applySubscribeUpsert', () => {
       tomb: { sourceId: 's1', version: 3, deletedAt: 1 },
     });
     assert.equal(merged, null);
+  });
+
+  it('restores the same version only after an explicit reimport newer than the tomb', () => {
+    const item = source({ id: 's1', version: 3, urls: [{ id: 'a' }] });
+    const params = { local: undefined, incomingTs: 6, tomb: { sourceId: 's1', version: 3, deletedAt: 5 } };
+    assert.equal(applySubscribeUpsert({ ...params, incoming: item }).source, null);
+    assert.ok(applySubscribeUpsert({ ...params, incoming: { ...item, _sync: { intent: 'content', reimport: true } } }).source);
+    assert.ok(applySubscribeUpsert({ ...params, incoming: { ...item, reimportedAt: 6 }, mode: 'snapshot' }).source);
+    assert.equal(applySubscribeUpsert({ ...params, incoming: { ...item, reimportedAt: 4 }, mode: 'snapshot' }).source, null);
   });
 
   it('resurrects when a newer content version is imported after delete', () => {

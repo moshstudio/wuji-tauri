@@ -5,7 +5,9 @@ import { showFailToast, showSuccessToast } from 'vant';
 import { computed, ref } from 'vue';
 import ManagementPage from '@/components/ManagementPage.vue';
 import { useCloudSyncScheduler, useCloudSyncSettings } from '@/store';
+import { pendingSummary } from '@/store/cloudSyncOps';
 import { ALL_SYNC_TYPES, SYNC_TYPE_LABELS } from '@/types/sync';
+import { syncDescriptions, syncGroups } from '@/utils/manualSync';
 import { showVipDialog } from '@/utils/vip';
 
 const settings = useCloudSyncSettings();
@@ -66,6 +68,12 @@ async function syncNow() {
           </template>
         </van-cell>
       </van-cell-group>
+      <p v-if="pendingSummary.total" class="px-1 text-xs leading-5 text-[--van-text-color-2]">
+        本机待上传 {{ pendingSummary.total }} 条，含 {{ pendingSummary.removals }} 条删除。仅已开启的类别会上传。
+      </p>
+      <p v-if="!pendingSummary.saved" role="alert" class="px-1 text-sm text-[--van-danger-color]">
+        待上传修改未能保存到本机，请保持应用打开并重试同步。
+      </p>
       <section>
         <div class="option-heading">
           <h2>同步类型 <span class="ml-1 media-count">{{ count }} / {{ ALL_SYNC_TYPES.length }}</span></h2>
@@ -78,8 +86,8 @@ async function syncNow() {
             </button>
           </div>
         </div>
-        <van-cell-group class="type-list">
-          <van-cell v-for="type in ALL_SYNC_TYPES" :key="type" :title="SYNC_TYPE_LABELS[type]">
+        <van-cell-group v-for="group in syncGroups" :key="group.title" :title="group.title" class="type-list">
+          <van-cell v-for="type in group.types" :key="type" center :label="syncDescriptions[type]" :title="SYNC_TYPE_LABELS[type]">
             <template #right-icon>
               <van-switch
                 :model-value="isEnabled(type)" :aria-label="SYNC_TYPE_LABELS[type]" :disabled="disabled"
@@ -90,7 +98,7 @@ async function syncNow() {
         </van-cell-group>
       </section>
       <p class="px-1 text-xs leading-5 text-[--van-text-color-2]">
-        关闭后暂停上传和下载，本地变更会在重新开启后同步。前台每 90 秒检查一次云端更新。
+        关闭后暂停上传和下载，本地变更会在重新开启后同步。前台每 3 分钟检查一次云端更新，阅读和播放进度每 30 秒合并上传。
       </p>
       <van-button
         block type="primary" :loading="syncing" loading-text="同步中"

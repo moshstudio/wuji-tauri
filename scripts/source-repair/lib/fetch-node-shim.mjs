@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 /**
  * Node 环境下的 @wuji-tauri/fetch 替身：使用 global fetch，忽略 Tauri 专有选项。
  * verify:false 时关闭证书校验，与客户端行为一致。
@@ -8,7 +9,8 @@ import https from 'node:https';
 const insecureAgent = new https.Agent({ rejectUnauthorized: false });
 
 function headersToObject(headers) {
-  if (!headers) return {};
+  if (!headers)
+    return {};
   if (headers instanceof Headers) {
     return Object.fromEntries(headers.entries());
   }
@@ -34,13 +36,14 @@ function insecureFetch(input, init = {}) {
       },
       (res) => {
         const chunks = [];
-        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('data', chunk => chunks.push(chunk));
         res.on('end', () => {
           const outHeaders = new Headers();
           for (const [key, value] of Object.entries(res.headers)) {
             if (Array.isArray(value)) {
               for (const item of value) outHeaders.append(key, item);
-            } else if (value != null) {
+            }
+            else if (value != null) {
               outHeaders.set(key, String(value));
             }
           }
@@ -117,7 +120,8 @@ export async function fetch(input, init) {
       catch (retryError) {
         console.error('fetch error:', retryError);
       }
-    } else {
+    }
+    else {
       console.error('fetch error:', error);
     }
     if (typeof Response !== 'undefined' && typeof Response.error === 'function') {

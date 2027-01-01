@@ -1,7 +1,7 @@
 class CustomPhotoExtension extends PhotoExtension {
   id = 'RWsWcTEIZ1Jsu1RAw3367';
   name = '私房图';
-  version = '1.1.0';
+  version = '1.1.1';
 
   constructor() {
     super();
@@ -10,37 +10,55 @@ class CustomPhotoExtension extends PhotoExtension {
     this.headers = {
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      Referer: 'http://www.mfsft.com/',
-    };
-    this.mediaHeaders = {
-      Referer: 'http://www.mfsft.com/',
-      'User-Agent': this.headers['User-Agent'],
+      'Referer': this.baseUrl,
     };
     this._tagCache = null;
   }
 
-  async _fetchDom(url) {
-    const inits = [
-      { verify: false, headers: this.headers },
-      { verify: false, noProxy: true, headers: this.headers },
-    ];
-    for (const init of inits) {
+  _mediaHeaders(pageUrl) {
+    return {
+      'Referer': pageUrl,
+      'User-Agent': this.headers['User-Agent'],
+      'Accept': 'image/webp,image/*,*/*;q=0.8',
+    };
+  }
+
+  async _fetchPage(url, parse) {
+    for (const noProxy of [false, true, false]) {
       try {
-        const doc = await this.fetchDom(url, init, 'text/html', 'gbk');
-        if (doc?.querySelector?.('body')) return doc;
+        const res = await this.fetch(url, { headers: this.headers, noProxy });
+        if (!res.ok)
+          continue;
+        if (res.url && !/^(?:www\.)?mfsft\.com$/i.test(new URL(res.url).hostname))
+          continue;
+        const bytes = await res.arrayBuffer();
+        // 站点声明 GB2312，直接用 WebView 解码，避免依赖宿主的 iconv 导出方式。
+        const html = new TextDecoder('gbk').decode(bytes);
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const result = parse(doc);
+        if (result)
+          return result;
       }
       catch (error) {
-        this.log('fetchDom', url, error);
+        this.log('fetchPage', url, error);
       }
     }
     return null;
   }
 
-  _abs(url) {
-    if (!url) return '';
-    return this.urlJoin(this.baseUrl, String(url).trim());
+  _abs(url, pageUrl = this.baseUrl) {
+    const raw = String(url || '').trim();
+    if (!raw || raw.startsWith('#'))
+      return '';
+    try {
+      const parsed = new URL(raw, pageUrl);
+      return /^https?:$/.test(parsed.protocol) ? parsed.href : '';
+    }
+    catch {
+      return '';
+    }
   }
 
   _text(value) {
@@ -54,7 +72,8 @@ class CustomPhotoExtension extends PhotoExtension {
     const matched = html.match(/e\s*=\s*parseInt\(\s*["'](\d+)["']/i);
     if (matched) {
       const n = Number(matched[1]);
-      if (Number.isFinite(n) && n > 0) return n;
+      if (Number.isFinite(n) && n > 0)
+        return n;
     }
     return (
       this.maxPageNoFromElements(
@@ -68,95 +87,90 @@ class CustomPhotoExtension extends PhotoExtension {
   }
 
   _detailPageUrl(itemUrl, pageNo) {
-    const base = String(itemUrl || '').replace(/_\d+\.html$/i, '.html');
-    if (!base) return '';
-    if (pageNo <= 1) return base;
-    return base.replace(/\.html$/i, `_${pageNo}.html`);
+    const url = new URL(itemUrl);
+    url.pathname = url.pathname.replace(/(?:_\d+)?\.html$/i, pageNo > 1 ? `_${pageNo}.html` : '.html');
+    url.hash = '';
+    return url.href;
   }
 
-  async _parseList(doc) {
-    const selectors = [
-      {
-        element: '#list li:not([id])',
-        cover: 'img',
-        title: '.title a',
-        url: '.title a',
-      },
-      {
-        element: '#list li',
-        cover: 'img',
-        title: 'a[xtitle], .title a, a[href*="/photo/"]',
-        url: 'a[href*="/photo/"]',
-      },
-      {
-        element: '.img li, .img > li',
-        cover: 'img',
-        title: '.title a, a[title]',
-        url: 'a[href*="/photo/"]',
-      },
-    ];
-    for (const sel of selectors) {
-      const list = await this.queryPhotoElements(doc, {
-        ...sel,
-        coverHeaders: this.mediaHeaders,
-      });
-      const filtered = (list || []).filter(
-        (item) => item?.url && /\/gaoqing\/photo\//i.test(item.url),
-      );
-      if (filtered.length) return filtered;
+  _image(img, pageUrl) {
+    if (!img)
+      return '';
+    for (const attr of ['data-original', 'data-original-src', 'data-lazy-original-src', 'data-lazy-src', 'lazy-src', 'data-src', 'data-img', 'src']) {
+      const url = this._abs(img.getAttribute(attr), pageUrl);
+      if (!url || /\/(?:blank|loading|spacer|transparent)\.\w+(?:[?#]|$)/i.test(url))
+        continue;
+      if (/\/photo\/|\.(?:jpe?g|png|gif|webp|avif)(?:[?#]|$)/i.test(url))
+        return url;
     }
-    return [];
+    return '';
   }
 
-  _photosFromDoc(doc) {
-    const roots = ['#picg img', '#imgc img', '.slide img', '#picg a img'];
-    const urls = [];
+  _parseList(doc, pageUrl) {
+    const list = [];
     const seen = new Set();
-    for (const sel of roots) {
-      doc.querySelectorAll(sel).forEach((img) => {
-        const raw =
-          img.getAttribute('data-src')
-          || img.getAttribute('data-original')
-          || img.getAttribute('src')
-          || '';
-        const src = String(raw).trim();
-        if (!src || src.startsWith('data:') || seen.has(src)) return;
-        if (!/\.(?:jpe?g|png|gif|webp|avif)(?:$|\?)/i.test(src) && !/\/photo\//i.test(src)) {
-          return;
-        }
-        seen.add(src);
-        urls.push(src);
-      });
-      if (urls.length) break;
+    const coverHeaders = this._mediaHeaders(pageUrl);
+    for (const li of doc.querySelectorAll('#list li, .img li')) {
+      const a = li.querySelector('.title a[href*="/photo/"]') || li.querySelector('a[href*="/photo/"]');
+      const url = this._abs(a?.getAttribute('href'), pageUrl);
+      if (!url || !/\/gaoqing\/photo\//i.test(url) || seen.has(url))
+        continue;
+      const img = li.querySelector('img');
+      const title = this._text(a.textContent) || this._text(
+        a.getAttribute('xtitle') || a.getAttribute('title') || img?.getAttribute('alt'),
+      );
+      const cover = this._image(img, pageUrl);
+      seen.add(url);
+      list.push({ id: url, url, title, cover, coverHeaders });
     }
-    return urls;
+    return list;
+  }
+
+  _photosFromDoc(doc, pageUrl) {
+    const photos = new Set();
+    for (const sel of ['#picg img', '#imgc img', '.slide img']) {
+      for (const img of doc.querySelectorAll(sel)) {
+        const url = this._image(img, pageUrl);
+        if (url)
+          photos.add(url);
+      }
+      if (photos.size)
+        break;
+    }
+    return [...photos];
   }
 
   async _loadTagIndex() {
-    if (this._tagCache) return this._tagCache;
-    const doc = await this._fetchDom(this.urlJoin(this.baseUrl, 'chis/'));
+    if (this._tagCache)
+      return this._tagCache;
+    const doc = await this._fetchPage(this.urlJoin(this.baseUrl, 'chis/'), doc =>
+      doc.querySelector('a[href*="/chis/"]') ? doc : null);
     const map = new Map();
-    if (!doc) {
-      this._tagCache = map;
+    if (!doc)
       return map;
-    }
     doc.querySelectorAll('a[href*="/chis/"]').forEach((a) => {
       const href = a.getAttribute('href') || '';
       const m = href.match(/\/chis\/([^/]+)\/(?:\d+\.html)?/i);
-      if (!m) return;
+      if (!m)
+        return;
       const slug = m[1];
-      if (!slug || slug === 'index') return;
+      if (!slug || slug === 'index')
+        return;
       const name = this._text(a.textContent);
-      if (!name) return;
-      if (!map.has(slug)) map.set(slug, name);
+      if (!name)
+        return;
+      if (!map.has(slug))
+        map.set(slug, name);
     });
-    this._tagCache = map;
+    if (map.size)
+      this._tagCache = map;
     return map;
   }
 
   _findTagSlug(keyword, tagMap) {
     const key = this._text(keyword).toLowerCase();
-    if (!key) return '';
+    if (!key)
+      return '';
     let exact = '';
     let starts = '';
     let includes = '';
@@ -167,24 +181,32 @@ class CustomPhotoExtension extends PhotoExtension {
         exact = slug;
         break;
       }
-      if (!starts && (n.startsWith(key) || s.startsWith(key))) starts = slug;
-      if (!includes && (n.includes(key) || s.includes(key))) includes = slug;
+      if (!starts && (n.startsWith(key) || s.startsWith(key)))
+        starts = slug;
+      if (!includes && (n.includes(key) || s.includes(key)))
+        includes = slug;
     }
     return exact || starts || includes;
+  }
+
+  async _list(url, pageNo) {
+    return this._fetchPage(url, (doc) => {
+      const list = this._parseList(doc, url);
+      if (!list.length)
+        return null;
+      return {
+        list,
+        page: pageNo,
+        pageSize: list.length,
+        totalPage: this._totalPage(doc),
+      };
+    });
   }
 
   async getRecommendList(pageNo) {
     try {
       pageNo = Number(pageNo) || 1;
-      const doc = await this._fetchDom(this._listUrl(pageNo));
-      if (!doc) return { list: [], page: pageNo, totalPage: pageNo };
-      const list = await this._parseList(doc);
-      return {
-        list,
-        page: pageNo,
-        pageSize: list.length || 30,
-        totalPage: this._totalPage(doc),
-      };
+      return await this._list(this._listUrl(pageNo), pageNo);
     }
     catch (error) {
       this.log(error);
@@ -196,22 +218,16 @@ class CustomPhotoExtension extends PhotoExtension {
     try {
       pageNo = Number(pageNo) || 1;
       keyword = this._text(keyword);
-      if (!keyword) return await this.getRecommendList(pageNo);
+      if (!keyword)
+        return await this.getRecommendList(pageNo);
 
       const tagMap = await this._loadTagIndex();
       const slug = this._findTagSlug(keyword, tagMap);
-      if (!slug) return { list: [], page: pageNo, totalPage: 1 };
+      if (!slug)
+        return { list: [], page: pageNo, totalPage: 1 };
 
       const url = this.urlJoin(this.baseUrl, `chis/${slug}/${pageNo}.html`);
-      const doc = await this._fetchDom(url);
-      if (!doc) return { list: [], page: pageNo, totalPage: 1 };
-      const list = await this._parseList(doc);
-      return {
-        list,
-        page: pageNo,
-        pageSize: list.length || 30,
-        totalPage: this._totalPage(doc),
-      };
+      return await this._list(url, pageNo);
     }
     catch (error) {
       this.log(error);
@@ -222,22 +238,30 @@ class CustomPhotoExtension extends PhotoExtension {
   async getPhotoDetail(item, pageNo) {
     try {
       pageNo = Number(pageNo) || 1;
-      const baseUrl = item?.url || item?.id;
-      if (!baseUrl) return null;
+      const baseUrl = this._abs(item?.url || item?.id);
+      if (!baseUrl)
+        return null;
       const url = this._detailPageUrl(baseUrl, pageNo);
-      const doc = await this._fetchDom(url);
-      if (!doc) return null;
-
-      const photos = this._photosFromDoc(doc);
+      const result = await this._fetchPage(url, (doc) => {
+        const photos = this._photosFromDoc(doc, url);
+        return photos.length ? { doc, photos } : null;
+      });
+      if (!result)
+        return null;
+      const { doc, photos } = result;
       const title = this._text(doc.querySelector('h1, .h h1')?.textContent);
-      if (title) item.title = title.replace(/\s*P\.\d+\s*$/i, '').trim() || item.title;
-      if (!item.cover && photos[0]) item.cover = photos[0];
-      item.url = String(baseUrl).replace(/_\d+\.html$/i, '.html');
+      if (title)
+        item.title = title.replace(/\s*P\.\d+\s*$/i, '').trim() || item.title;
+      if (!item.cover) {
+        item.cover = photos[0];
+        item.coverHeaders = this._mediaHeaders(url);
+      }
+      item.url = this._detailPageUrl(baseUrl, 1);
 
       return {
         item,
         photos,
-        photosHeaders: this.mediaHeaders,
+        photosHeaders: this._mediaHeaders(url),
         page: pageNo,
         totalPage: this._totalPage(doc),
       };

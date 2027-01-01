@@ -1,5 +1,17 @@
 import type { VideoEpisode, VideoResource } from '@wuji-tauri/source-extension';
 
+const groupSize = 15;
+
+// 分组以原始顺序为准，倒序仅改变展示顺序，末组不足 15 集时也不会重新分组。
+export function episodeGroups(total: number, reversed: boolean) {
+  const groups = Array.from({ length: Math.ceil(total / groupSize) }, (_, index) => {
+    const start = index * groupSize;
+    const end = Math.min(start + groupSize, total);
+    return { start, end, label: start + 1 === end ? String(end) : `${start + 1}–${end}` };
+  });
+  return reversed ? groups.reverse() : groups;
+}
+
 export function formatEpisodeTitle(
   item?: { title?: string },
   episode?: { title?: string },

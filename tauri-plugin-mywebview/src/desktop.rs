@@ -1,6 +1,5 @@
 // https://github.com/sopaco/saga-reader/blob/main/crates/scrap/src/simulator.rs
 use serde::de::DeserializeOwned;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tauri::plugin::PluginApi;
@@ -8,10 +7,9 @@ use tauri::webview::{Cookie, NewWindowResponse, PageLoadEvent};
 use tauri::{
     AppHandle, Listener, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
-use tauri_plugin_store::{Store, StoreExt};
 use tokio::{
-    sync::{oneshot, Mutex, Semaphore},
-    time::{sleep, Duration},
+    sync::{mpsc, Semaphore},
+    time::{sleep, timeout, Duration, Instant},
 };
 
 use crate::models::*;
@@ -26,26 +24,26 @@ const PAGE_STARTED_INJECT_DELAY_MS: u64 = 1_400;
 const PAGE_FINISHED_INJECT_DELAY_MS: u64 = 500;
 const REDIRECT_EXTRA_DELAY_MS: u64 = 1_500;
 
-// 使用HashMap来管理多个窗口，key是窗口ID
-type WindowMap = Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>;
-
-// 全局窗口管理器
-static WINDOW_MANAGER: once_cell::sync::Lazy<WindowMap> =
-    once_cell::sync::Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
-
-// 并发控制信号量，限制最多5个并发窗口
-static CONCURRENT_SEMAPHORE: once_cell::sync::Lazy<Arc<Semaphore>> =
-    once_cell::sync::Lazy::new(|| Arc::new(Semaphore::new(5)));
+const WINDOW_PREFIX: &str = "SCRAP_WINDOW_";
+const MAX_WINDOWS: usize = 5;
+type ScrapeResult = Result<String, String>;
 
 pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
     _api: PluginApi<R, C>,
 ) -> crate::Result<Mywebview<R>> {
-    Ok(Mywebview(app.clone()))
+    Ok(Mywebview {
+        app: app.clone(),
+        slots: Semaphore::new(MAX_WINDOWS),
+        next_id: AtomicUsize::new(1),
+    })
 }
 
-/// Access to the mywebview APIs.
-pub struct Mywebview<R: Runtime>(AppHandle<R>);
+pub struct Mywebview<R: Runtime> {
+    app: AppHandle<R>,
+    slots: Semaphore,
+    next_id: AtomicUsize,
+}
 
 impl<R: Runtime> Mywebview<R> {
     pub fn ping(&self, payload: PingRequest) -> crate::Result<PingResponse> {
@@ -55,30 +53,158 @@ impl<R: Runtime> Mywebview<R> {
     }
 
     pub async fn fetch(&self, payload: FetchRequest) -> crate::Result<FetchResponse> {
-        let app_handle = self.0.clone();
-        scrap_text_by_url(app_handle, payload).await.map_err(|e| {
-            eprintln!("Scraping failed: {}", e);
+        self.scrape(payload).await.map_err(|e| {
+            if !self.slots.is_closed() {
+                eprintln!("Scraping failed: {}", e);
+            }
             crate::Error::Scraping(e)
         })
     }
-}
 
-/// 获取可用的窗口ID
-async fn get_available_window_id() -> Option<String> {
-    let manager = WINDOW_MANAGER.lock().await;
-
-    // 检查1,2,3,4,5哪个ID可用
-    for id in 1..=5 {
-        let window_name = format!("SCRAP_WINDOW_{}", id);
-        if !manager.contains_key(&window_name) {
-            return Some(window_name);
+    pub fn shutdown(&self) {
+        if self.slots.is_closed() {
+            return;
+        }
+        // destroy 只是向事件循环投递消息。直接遍历实际窗口，包含尚未返回结果或正在收尾的请求。
+        self.slots.close();
+        for (label, window) in self.app.webview_windows() {
+            if label.starts_with(WINDOW_PREFIX) {
+                destroy_window(&window);
+            }
         }
     }
-    eprintln!(
-        "[mywebview] No available scrap window slot. Active: {:?}",
-        manager.keys().collect::<Vec<_>>()
-    );
-    None
+
+    async fn scrape(&self, payload: FetchRequest) -> Result<FetchResponse, String> {
+        let url = Url::parse(&payload.url).map_err(|e| format!("URL parse error: {e}"))?;
+        let js_timeout = payload
+            .timeout
+            .map(|s| s.saturating_mul(1000))
+            .unwrap_or(DEFAULT_SCRAPE_TIMEOUT_MS);
+        let budget = Duration::from_millis(hard_timeout_ms(js_timeout));
+        let _permit = timeout(Duration::from_secs(10), self.slots.acquire())
+            .await
+            .map_err(|_| "Timeout waiting for available window slot")?
+            .map_err(|_| "Application is shutting down")?;
+
+        // 编号与并发槽位分离。旧窗口尚未被系统销毁时也不会复用其标签和事件名。
+        let name = next_window_name(&self.next_id);
+        let (tx, mut rx) = mpsc::channel(1);
+        let started = Instant::now();
+        let app = self.app.clone();
+        let requested = url.clone();
+        let use_saved_cookie = payload.use_saved_cookie;
+        let target_host = url.host_str().map(str::to_owned);
+        let remaining = || budget.saturating_sub(started.elapsed());
+        let session = blocking_step(remaining(), "creating scrap window", move || {
+            create_scraping_window(
+                &app,
+                &name,
+                target_host,
+                js_timeout,
+                payload.wait_for_resources,
+                tx,
+            )
+        })
+        .await?;
+
+        // 关闭主窗口时可能仍有建窗任务在执行。
+        if self.slots.is_closed() {
+            return Err("Application is shutting down".into());
+        }
+
+        let window = session.window.clone();
+        // Cookie 由 WebView 的原生存储按域、路径和有效期管理。旧的扁平缓存没有作用域，不能回注。
+        blocking_step(remaining(), "preparing scrap window", move || {
+            if !use_saved_cookie {
+                clear_cookies_for_url(&window, &url)?;
+            }
+            window
+                .navigate(url)
+                .map_err(|e| format!("Failed to navigate scrap window: {e}"))?;
+            Ok(())
+        })
+        .await?;
+
+        let data = wait_for_result(&mut rx, remaining(), || {
+            rescue_partial_data(&session.window)
+        })
+        .await?;
+        drop(rx);
+
+        let window = session.window.clone();
+        blocking_step(
+            Duration::from_secs(3),
+            "reading scrap window data",
+            move || {
+                let url = window
+                    .url()
+                    .map_err(|e| format!("Failed to read scrap URL: {e}"))?;
+                let cookie = if same_cookie_origin(&requested, &url) {
+                    visible_cookies(window.cookies_for_url(url.clone()).unwrap_or_default())
+                } else {
+                    String::new()
+                };
+                let (content, title, resources) =
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&data) {
+                        (
+                            v["content"].as_str().unwrap_or("").to_string(),
+                            v["title"].as_str().unwrap_or("").to_string(),
+                            parse_sniffed_resources(&v["resources"]),
+                        )
+                    } else {
+                        (data, window.title().unwrap_or_default(), vec![])
+                    };
+                Ok(FetchResponse {
+                    content,
+                    url: url.to_string(),
+                    cookie,
+                    title,
+                    resources,
+                })
+            },
+        )
+        .await
+    }
+}
+
+// WebView2 同步调用可能等待 UI 线程。限制异步请求等待时间，超时后仍由 ScrapSession 负责销毁窗口。
+async fn blocking_step<T: Send + 'static>(
+    budget: Duration,
+    stage: &'static str,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    if budget.is_zero() {
+        return Err(format!("Timeout {stage}"));
+    }
+    timeout(budget, tokio::task::spawn_blocking(work))
+        .await
+        .map_err(|_| format!("Timeout {stage}"))?
+        .map_err(|e| format!("Failed {stage}: {e}"))?
+}
+
+fn next_window_name(counter: &AtomicUsize) -> String {
+    format!("{WINDOW_PREFIX}{}", counter.fetch_add(1, Ordering::Relaxed))
+}
+
+struct ScrapSession<R: Runtime> {
+    window: WebviewWindow<R>,
+    listener: tauri::EventId,
+    destroyed: Arc<AtomicBool>,
+}
+
+impl<R: Runtime> Drop for ScrapSession<R> {
+    fn drop(&mut self) {
+        self.window.unlisten(self.listener);
+        if !self.destroyed.load(Ordering::Acquire) {
+            destroy_window(&self.window);
+        }
+    }
+}
+
+fn destroy_window<R: Runtime>(window: &WebviewWindow<R>) {
+    if let Err(e) = window.destroy() {
+        eprintln!("[mywebview] Failed to destroy {}: {e}", window.label());
+    }
 }
 
 fn hard_timeout_ms(js_timeout_ms: u64) -> u64 {
@@ -96,166 +222,26 @@ fn scrape_event_name(window_name: &str) -> String {
     format!("wuji_event_scrap_{}", window_name)
 }
 
-async fn scrap_text_by_url<R: Runtime>(
-    app_handle: AppHandle<R>,
-    payload: FetchRequest,
-) -> Result<FetchResponse, String> {
-    let url = payload.url;
-    let use_saved_cookie = payload.use_saved_cookie;
-    let timeout = payload
-        .timeout
-        .map(|s| s.saturating_mul(1000))
-        .unwrap_or(DEFAULT_SCRAPE_TIMEOUT_MS);
-    let wait_for_resources = payload.wait_for_resources;
-    let hard_timeout = hard_timeout_ms(timeout);
-
-    // 1. 获取信号量许可（带超时）
-    let semaphore = CONCURRENT_SEMAPHORE.clone();
-    let permit = acquire_semaphore_with_timeout(&semaphore).await?;
-
-    // 2. 获取可用窗口ID
-    let window_name = get_available_window_id()
-        .await
-        .ok_or("No available window ID found".to_string())?;
-
-    // 3. 解析URL
-    let parsed_url = Url::parse(&url).map_err(|e| format!("URL parse error: {}", e))?;
-
-    // 4. 创建结果通道
-    let (tx, rx) = oneshot::channel::<String>();
-    WINDOW_MANAGER.lock().await.insert(window_name.clone(), tx);
-    let store: Arc<Store<R>> = app_handle
-        .store("scrap_cookies.json")
-        .map_err(|e| format!("Failed to access store: {}", e))?;
-    let domain = parsed_url.domain().map(|d| d.to_string());
-    let domain_str = domain.clone();
-    let cookie: Option<String> = if !use_saved_cookie {
-        None
-    } else {
-        domain
-            .as_ref()
-            .and_then(|domain| store.get(domain))
-            .and_then(|cookie_value| cookie_value.as_str().map(|s| s.to_string()))
-    };
-
-    // 5. 创建窗口并设置事件处理（同时注入嗅探脚本）
-    let window = create_scraping_window(
-        &app_handle,
-        &window_name,
-        parsed_url,
-        use_saved_cookie,
-        cookie,
-        timeout,
-        wait_for_resources,
-    )
-    .await?;
-    let window_ref = Arc::new(window);
-
-    // 每个抓取会话只注册一次结果监听，避免 Started/Finished 重复注入时重复注册
-    let listener_window_name = window_name.clone();
-    window_ref.once(scrape_event_name(&window_name), move |event| {
-        let payload = process_payload(event.payload());
-        let window_name_inner = listener_window_name;
-        tauri::async_runtime::spawn(async move {
-            if let Some(tx) = WINDOW_MANAGER.lock().await.remove(&window_name_inner) {
-                let _ = tx.send(payload);
-            }
-        });
-    });
-
-    window_ref.on_window_event({
-        // 手动关闭窗口
-        let window_name = window_name.clone();
-        move |event| {
-            let window_name_clone = window_name.clone(); // 再次 clone 用于 async move
-            if let tauri::WindowEvent::Destroyed = event {
-                tauri::async_runtime::spawn(async move {
-                    if let Some(tx) = WINDOW_MANAGER.lock().await.remove(&window_name_clone) {
-                        let _ = tx.send("".to_string());
-                    }
-                });
-            }
-        }
-    });
-
-    // 6. 等待结果（带超时）
-    let window_clone = window_ref.clone();
-    let result = tokio::select! {
-        // 正常结果
-        res = rx => {
-            match res {
-                Ok(content_json) => {
-                    let cookie_string = window_clone.cookies().unwrap()
-                        .iter()
-                        .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
-                        .collect::<Vec<_>>()
-                        .join("; ");
-
-                    let (content, title, resources) = if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content_json) {
-                        (
-                            v["content"].as_str().unwrap_or("").to_string(),
-                            v["title"].as_str().unwrap_or("").to_string(),
-                            parse_sniffed_resources(&v["resources"]),
-                        )
-                    } else {
-                        (content_json, window_clone.title().unwrap_or_default(), vec![])
-                    };
-                    let url = window_clone.url().map(|u| u.to_string()).unwrap_or_default();
-
-                    if use_saved_cookie && domain_str.is_some() {
-                        if let Some(domain)  = domain_str {
-                            let _ = store.set(domain, serde_json::Value::String(cookie_string.clone()));
-                            let _ = store.save();
-                        }
-                    }
-
-                    Ok(FetchResponse { content, url, cookie: cookie_string, title, resources })
-                },
-                Err(_) => Err("Channel receive error".to_string())
-            }
-        }
-        // Rust 兜底超时：JS 完全挂死从未 emit 时触发。
-        // 此时窗口仍然存活，尝试通过 eval 主动抢救已收集的资源。
-        _ = tokio::time::sleep(Duration::from_millis(hard_timeout)) => {
-            eprintln!(
-                "[mywebview] Rust-level timeout after {}ms for {}, attempting data rescue...",
-                hard_timeout, window_name
-            );
-            rescue_partial_data(window_clone.as_ref(), &window_name).await
+async fn wait_for_result(
+    rx: &mut mpsc::Receiver<ScrapeResult>,
+    remaining: Duration,
+    rescue: impl FnOnce() -> Result<(), String>,
+) -> ScrapeResult {
+    // 抢救与正常回调共用同一通道，超时边界上迟到的结果仍可使用。
+    let result = match timeout(remaining, rx.recv()).await {
+        Ok(result) => result,
+        Err(_) => {
+            rescue()?;
+            timeout(Duration::from_millis(RESCUE_WAIT_MS), rx.recv())
+                .await
+                .map_err(|_| "Operation timed out at Rust level")?
         }
     };
-
-    // 7. 清理资源
-    cleanup_scrap_session(&window_name, window_ref, permit).await;
-
-    result
+    result.ok_or("Scrap window channel closed")?
 }
 
-/// Rust 超时后主动抢救：eval 一段 JS 立即读取窗口现有数据并 emit 回来
-async fn rescue_partial_data<R: Runtime>(
-    window: &WebviewWindow<R>,
-    window_name: &str,
-) -> Result<FetchResponse, String> {
-    let rescue_event = format!("wuji_event_scrap_{}_rescue", window_name);
-
-    // 建立临时 oneshot 通道
-    let (rescue_tx, rescue_rx) = oneshot::channel::<String>();
-    let rescue_tx_holder = Arc::new(tokio::sync::Mutex::new(Some(rescue_tx)));
-
-    // 注册一次性事件监听，等待 eval 结果回调
-    window.once(rescue_event.clone(), {
-        let holder = rescue_tx_holder.clone();
-        move |event| {
-            let payload = process_payload(event.payload());
-            let holder = holder.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Some(tx) = holder.lock().await.take() {
-                    let _ = tx.send(payload);
-                }
-            });
-        }
-    });
-
+fn rescue_partial_data<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
+    let rescue_event = scrape_event_name(window.label());
     // 注入抢救脚本：立即收集现有数据并 emit
     let rescue_script = format!(
         r#"(function(){{
@@ -276,44 +262,9 @@ async fn rescue_partial_data<R: Runtime>(
         rescue_event, rescue_event
     );
 
-    if window.eval(&rescue_script).is_err() {
-        return Err("Rust timeout: eval rescue script failed".to_string());
-    }
-
-    // 最多等 3 秒
-    match tokio::time::timeout(Duration::from_millis(RESCUE_WAIT_MS), rescue_rx).await {
-        Ok(Ok(data)) if !data.is_empty() => {
-            eprintln!("[mywebview] Rescued partial data successfully.");
-            let cookie_string = window
-                .cookies()
-                .map(|c| {
-                    c.iter()
-                        .map(|ck| format!("{}={}", ck.name(), ck.value()))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                })
-                .unwrap_or_default();
-            let (content, title, resources) =
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&data) {
-                    (
-                        v["content"].as_str().unwrap_or("").to_string(),
-                        v["title"].as_str().unwrap_or("").to_string(),
-                        parse_sniffed_resources(&v["resources"]),
-                    )
-                } else {
-                    (String::new(), String::new(), vec![])
-                };
-            let url = window.url().map(|u| u.to_string()).unwrap_or_default();
-            Ok(FetchResponse {
-                content,
-                url,
-                cookie: cookie_string,
-                title,
-                resources,
-            })
-        }
-        _ => Err("Operation timed out at Rust level".to_string()),
-    }
+    window
+        .eval(&rescue_script)
+        .map_err(|e| format!("Failed to rescue scrap data: {e}"))
 }
 
 /// 从 JSON 中解析嗅探到的资源列表
@@ -347,17 +298,6 @@ fn parse_sniffed_resources(v: &serde_json::Value) -> Vec<SniffedResource> {
     resources
 }
 
-async fn acquire_semaphore_with_timeout(
-    semaphore: &Arc<Semaphore>,
-) -> Result<tokio::sync::SemaphorePermit<'_>, String> {
-    let acquire_future = semaphore.acquire();
-
-    tokio::time::timeout(Duration::from_secs(10), acquire_future)
-        .await
-        .map_err(|_| "Timeout waiting for available window slot".to_string())?
-        .map_err(|_| "Failed to acquire semaphore".to_string())
-}
-
 fn clear_cookies_for_url<R: Runtime>(window: &WebviewWindow<R>, url: &Url) -> Result<(), String> {
     let cookies = window
         .cookies_for_url(url.clone())
@@ -368,34 +308,30 @@ fn clear_cookies_for_url<R: Runtime>(window: &WebviewWindow<R>, url: &Url) -> Re
     Ok(())
 }
 
-fn inject_saved_cookies<R: Runtime>(window: &WebviewWindow<R>, cookie_str: &str) {
-    for part in cookie_str.split(';') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if let Ok(cookie) = Cookie::parse(part) {
-            let _ = window.set_cookie(cookie);
-        } else {
-            eprintln!("[mywebview] Invalid cookie segment, skipping: {}", part);
-        }
-    }
+fn same_cookie_origin(requested: &Url, final_url: &Url) -> bool {
+    matches!(requested.scheme(), "http" | "https") && requested.origin() == final_url.origin()
 }
 
-// 创建爬取窗口（同时注入嗅探脚本）
-async fn create_scraping_window<R: Runtime>(
+fn visible_cookies(cookies: Vec<Cookie<'static>>) -> String {
+    cookies
+        .into_iter()
+        .filter(|cookie| !cookie.http_only().unwrap_or(false))
+        .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn create_scraping_window<R: Runtime>(
     app_handle: &AppHandle<R>,
     window_name: &str,
-    url: Url,
-    use_saved_cookie: bool,
-    saved_cookie: Option<String>,
+    target_host: Option<String>,
     timeout: u64,
     wait_for_resources: Option<String>,
-) -> Result<WebviewWindow<R>, String> {
+    tx: mpsc::Sender<ScrapeResult>,
+) -> Result<ScrapSession<R>, String> {
     let redirect_times = Arc::new(AtomicUsize::new(0));
     // 采集脚本是否已成功注入（注入后忽略 iframe/广告触发的后续加载事件）
     let scraping_script_injected = Arc::new(AtomicBool::new(false));
-    let target_host = url.host_str().map(|host| host.to_string());
     let blank_url = Url::parse("about:blank").map_err(|e| format!("URL parse error: {}", e))?;
 
     let builder =
@@ -406,7 +342,6 @@ async fn create_scraping_window<R: Runtime>(
             .on_new_window(|_url, _features| NewWindowResponse::Deny)
             .on_navigation({
                 let counter = redirect_times.clone();
-                let target_host = target_host.clone();
                 move |nav_url| {
                     // WebView2 会对 iframe 导航也回调；仅统计目标站内的主文档跳转，避免广告 iframe 拉长等待
                     let is_same_site = target_host
@@ -421,39 +356,35 @@ async fn create_scraping_window<R: Runtime>(
                 }
             })
             .on_page_load({
-                let window_name = window_name.to_string();
-                let redirect_times = redirect_times.clone();
-                let scraping_script_injected = scraping_script_injected.clone();
-                let timeout = timeout;
-                let target_type = wait_for_resources.clone();
-
-                move |window, payload| match payload.event() {
-                    PageLoadEvent::Started => {
-                        #[cfg(debug_assertions)]
-                        eprintln!("[mywebview] Page load started: {}", payload.url());
-                        handle_page_load_event(
-                            window,
-                            &window_name,
-                            &redirect_times,
-                            &scraping_script_injected,
-                            timeout,
-                            target_type.clone(),
-                            true,
-                        );
+                let tx = tx.clone();
+                move |window, payload| {
+                    if payload.url().as_str() == "about:blank" || tx.is_closed() {
+                        return;
                     }
-                    PageLoadEvent::Finished => {
-                        #[cfg(debug_assertions)]
-                        eprintln!("[mywebview] Page finished loading: {}", payload.url());
-                        handle_page_load_event(
-                            window,
-                            &window_name,
-                            &redirect_times,
-                            &scraping_script_injected,
-                            timeout,
-                            target_type.clone(),
-                            false,
-                        );
-                    }
+                    let delay = match payload.event() {
+                        PageLoadEvent::Started => PAGE_STARTED_INJECT_DELAY_MS,
+                        PageLoadEvent::Finished => PAGE_FINISHED_INJECT_DELAY_MS,
+                    };
+                    let redirect_delay = if redirect_times.load(Ordering::Relaxed) > 0 {
+                        REDIRECT_EXTRA_DELAY_MS
+                    } else {
+                        0
+                    };
+                    let injected = scraping_script_injected.clone();
+                    let target_type = wait_for_resources.clone();
+                    let tx = tx.clone();
+                    tauri::async_runtime::spawn(async move {
+                        sleep(Duration::from_millis(delay + redirect_delay)).await;
+                        if tx.is_closed() || injected.swap(true, Ordering::Relaxed) {
+                            return;
+                        }
+                        let script =
+                            build_scraping_script(window.label(), timeout, target_type.as_deref());
+                        if let Err(e) = window.eval(&script) {
+                            let _ =
+                                tx.try_send(Err(format!("Failed to inject scraping script: {e}")));
+                        }
+                    });
                 }
             })
             .disable_drag_drop_handler()
@@ -461,89 +392,48 @@ async fn create_scraping_window<R: Runtime>(
             .inner_size(1920.0, 1080.0)
             .visible(false);
 
+    // 同一数据目录的 WebView2 必须使用一致的浏览器参数，否则可能只注册了标签却无法导航。
+    #[cfg(windows)]
+    let builder = match app_handle
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .and_then(|w| w.additional_browser_args.as_deref())
+    {
+        Some(args) => builder.additional_browser_args(args),
+        None => builder,
+    };
+
     let window = builder
         .build()
         .map_err(|e| format!("Failed to create window: {}", e))?;
 
-    if use_saved_cookie {
-        if let Some(cookie_str) = &saved_cookie {
-            inject_saved_cookies(&window, cookie_str);
-        }
-    } else {
-        clear_cookies_for_url(&window, &url)?;
-    }
-
-    window
-        .navigate(url)
-        .map_err(|e| format!("Failed to navigate scrap window: {}", e))?;
-
-    Ok(window)
-}
-
-// 处理页面加载事件（Started/Finished）
-fn handle_page_load_event<R: Runtime>(
-    window: WebviewWindow<R>,
-    window_name: &str,
-    redirect_times: &Arc<AtomicUsize>,
-    scraping_script_injected: &Arc<AtomicBool>,
-    timeout: u64,
-    target_type: Option<String>,
-    from_started_event: bool,
-) {
-    if scraping_script_injected.load(Ordering::Relaxed) {
-        return;
-    }
-
-    tauri::async_runtime::spawn({
-        let window = Arc::new(window);
-        let window_name = window_name.to_string();
-        let redirect_count = redirect_times.load(Ordering::Relaxed);
-        let scraping_script_injected = scraping_script_injected.clone();
-
-        async move {
-            // 在注入前等待基础稳定期
-            let redirect_delay = if redirect_count > 0 {
-                Duration::from_millis(REDIRECT_EXTRA_DELAY_MS)
-            } else {
-                Duration::ZERO
-            };
-            // Started 作为兜底（部分页面 onPageFinished 迟迟不回调）；Finished 尽快启动采集。
-            let base_delay = if from_started_event {
-                Duration::from_millis(PAGE_STARTED_INJECT_DELAY_MS)
-            } else {
-                Duration::from_millis(PAGE_FINISHED_INJECT_DELAY_MS)
-            };
-            sleep(base_delay + redirect_delay).await;
-
-            if scraping_script_injected.load(Ordering::Relaxed) {
-                return;
-            }
-
-            let script = build_scraping_script(&window_name, timeout, target_type.as_deref());
-
-            if window.eval(&script).is_ok() {
-                scraping_script_injected.store(true, Ordering::Relaxed);
-            } else {
-                eprintln!(
-                    "[mywebview] Failed to eval scraping script for {}",
-                    window_name
-                );
-                send_empty_result(&window_name).await;
-            }
+    // 导航前安装监听器。销毁只通知本次请求，不再读取已失效窗口的 Cookie 或 URL。
+    let result_tx = tx.clone();
+    // 正常脚本与超时抢救可能同时回传。由通道接收首个结果，统一在 Drop 中注销。
+    let listener = window.listen(scrape_event_name(window_name), move |event| {
+        let _ = result_tx.try_send(Ok(process_payload(event.payload())));
+    });
+    let destroyed = Arc::new(AtomicBool::new(false));
+    let session = ScrapSession {
+        window,
+        listener,
+        destroyed: destroyed.clone(),
+    };
+    session.window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            destroyed.store(true, Ordering::Release);
+            let _ = tx.try_send(Err("Scrap window was destroyed".into()));
         }
     });
+    Ok(session)
 }
 
 // 处理payload
 fn process_payload(payload: &str) -> String {
     serde_json::from_str(payload).unwrap_or_else(|_| payload.to_string())
-}
-
-// 发送空结果（错误处理）
-async fn send_empty_result(window_name: &str) {
-    if let Some(tx) = WINDOW_MANAGER.lock().await.remove(window_name) {
-        let _ = tx.send(String::new());
-    }
 }
 
 // ============================================================
@@ -565,47 +455,72 @@ const SCRAPING_SCRIPT: &str = concat!(
     include_str!("../scripts/scraping.js"),
 );
 
-/// 清理 scrap session：停止页面、卸载 WebView 并释放并发槽位
-async fn cleanup_scrap_session<R: Runtime>(
-    window_name: &str,
-    window: Arc<tauri::WebviewWindow<R>>,
-    permit: tokio::sync::SemaphorePermit<'_>,
-) {
-    WINDOW_MANAGER.lock().await.remove(window_name);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
 
-    let _ = window.eval(r#"(function(){try{if(window.stop)window.stop();}catch(e){}})();"#);
-
-    if let Err(e) = window.destroy() {
-        eprintln!(
-            "[mywebview] Failed to destroy scrap window {}: {}",
-            window_name, e
+    #[test]
+    fn extension_cookies_exclude_http_only_and_cross_origin_redirects() {
+        let requested = Url::parse("https://a.example/one").unwrap();
+        assert!(same_cookie_origin(
+            &requested,
+            &requested.join("/two").unwrap()
+        ));
+        for url in [
+            "https://b.example/",
+            "https://a.example:8443/",
+            "http://a.example/",
+        ] {
+            assert!(!same_cookie_origin(&requested, &Url::parse(url).unwrap()));
+        }
+        assert_eq!(
+            visible_cookies(vec![
+                Cookie::parse("theme=dark").unwrap(),
+                Cookie::parse("session=private; HttpOnly").unwrap(),
+            ]),
+            "theme=dark"
         );
     }
 
-    drop(permit);
-}
-
-/// 清理所有scrap session（在应用关闭时调用）
-pub async fn cleanup_all_scrap_sessions<R: Runtime>(
-    app_handle: &AppHandle<R>,
-) -> Result<(), String> {
-    let manager = WINDOW_MANAGER.lock().await;
-    let window_names: Vec<String> = manager.keys().cloned().collect();
-    drop(manager); // 释放锁，避免死锁
-
-    for window_name in window_names {
-        if let Some(window) = app_handle.get_webview_window(&window_name) {
-            let _ = window.eval(r#"(function(){try{if(window.stop)window.stop();}catch(e){}})();"#);
-            if let Err(e) = window.destroy() {
-                eprintln!(
-                    "[mywebview] Failed to destroy window {} during cleanup: {}",
-                    window_name, e
-                );
-            }
-        }
-        // 从管理器中移除
-        WINDOW_MANAGER.lock().await.remove(&window_name);
+    #[test]
+    fn concurrent_requests_never_reuse_window_or_event_names() {
+        let counter = AtomicUsize::new(1);
+        let events = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..MAX_WINDOWS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..20)
+                            .map(|_| scrape_event_name(&next_window_name(&counter)))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect::<HashSet<_>>()
+        });
+        assert_eq!(events.len(), MAX_WINDOWS * 20);
     }
 
-    Ok(())
+    #[tokio::test]
+    async fn destruction_is_an_error_and_skips_rescue() {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(Err("destroyed".into())).unwrap();
+        let result = wait_for_result(&mut rx, Duration::ZERO, || panic!("unexpected rescue")).await;
+        assert_eq!(result.unwrap_err(), "destroyed");
+    }
+
+    #[tokio::test]
+    async fn timeout_still_accepts_a_late_result_and_ignores_duplicate_notifications() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let result = wait_for_result(&mut rx, Duration::ZERO, || {
+            tx.try_send(Ok("page".into())).unwrap();
+            assert!(tx.try_send(Err("destroyed".into())).is_err());
+            Ok(())
+        })
+        .await;
+        assert_eq!(result.unwrap(), "page");
+    }
 }

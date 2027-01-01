@@ -34,10 +34,12 @@ function toggleMute() {
         <path v-if="audioVolume > 0.5" d="M19 6a9 9 0 0 1 0 12" />
       </svg>
     </button>
-    <div v-show="showSlider" class="slider-container">
-      <input v-model.number="audioVolume" type="range" min="0" max="1" step="0.01" aria-label="音量">
-      <span class="text-xs tabular-nums">{{ Math.round(audioVolume * 100) }}%</span>
-    </div>
+    <Transition name="media-float">
+      <div v-show="showSlider" class="slider-container">
+        <input v-model.number="audioVolume" type="range" min="0" max="1" step="0.01" aria-label="音量">
+        <span class="text-xs tabular-nums">{{ Math.round(audioVolume * 100) }}%</span>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -45,6 +47,7 @@ function toggleMute() {
 .volume-control { position: relative; }
 .volume-control button { display: grid; place-items: center; width: 36px; height: 40px; }
 .slider-container {
+  --float-offset: 7px;
   position: absolute;
   bottom: 100%;
   left: 50%;

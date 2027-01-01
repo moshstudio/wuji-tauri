@@ -102,26 +102,28 @@ function clearHistory() {
       </template>
     </van-search>
     <template v-if="mobile">
-      <div
-        v-if="showHistory && searchHistories.length"
-        class="mobile-history absolute inset-x-0 top-full mt-2 overflow-hidden text-sm"
-        role="group" aria-label="搜索历史" @mousedown.prevent
-      >
-        <div class="max-h-44 overflow-y-auto overscroll-contain">
-          <div v-for="item in searchHistories" :key="item" class="flex items-center">
-            <button type="button" class="van-haptics-feedback flex h-11 min-w-0 flex-1 items-center gap-2 pl-3" @click="submit(item)">
-              <van-icon name="clock-o" color="var(--van-text-color-3)" />
-              <span class="truncate">{{ item }}</span>
-            </button>
-            <button type="button" class="media-tool remove" :aria-label="`删除搜索记录 ${item}`" @click="deleteHistory(item)">
-              <van-icon name="cross" size="15" />
-            </button>
+      <Transition name="media-float">
+        <div
+          v-if="showHistory && searchHistories.length"
+          class="mobile-history absolute inset-x-0 top-full mt-2 overflow-hidden text-sm"
+          role="group" aria-label="搜索历史" @mousedown.prevent
+        >
+          <div class="max-h-44 overflow-y-auto overscroll-contain">
+            <div v-for="item in searchHistories" :key="item" class="flex items-center">
+              <button type="button" class="van-haptics-feedback flex h-11 min-w-0 flex-1 items-center gap-2 pl-3" @click="submit(item)">
+                <van-icon name="clock-o" color="var(--van-text-color-3)" />
+                <span class="truncate">{{ item }}</span>
+              </button>
+              <button type="button" class="media-tool remove" :aria-label="`删除搜索记录 ${item}`" @click="deleteHistory(item)">
+                <van-icon name="cross" size="15" />
+              </button>
+            </div>
           </div>
+          <button type="button" class="van-haptics-feedback h-11 w-full border-t border-[--van-border-color] text-[--van-text-color-2]" @click="clearHistory">
+            清空历史记录
+          </button>
         </div>
-        <button type="button" class="van-haptics-feedback h-11 w-full border-t border-[--van-border-color] text-[--van-text-color-2]" @click="clearHistory">
-          清空历史记录
-        </button>
-      </div>
+      </Transition>
       <button
         type="button" class="global-search media-tool ml-1 text-[13px] text-[--van-text-color-3]"
         aria-label="全局搜索" @mousedown.prevent @click="openGlobalSearch"

@@ -1,6 +1,6 @@
 import type { PendingQueue } from './queue';
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it } from 'node:test'; // eslint-disable-line test/no-import-node-test -- 仓库测试用 node:test，未安装 vitest
+import { beforeEach, describe, it } from 'node:test';
 import { resetEntityTsForTests } from './clock';
 import { createPendingQueue, resolvePatchReceipt } from './queue';
 import { createMemoryStorage, LEGACY_PENDING_KEY, syncSessionKeys } from './session';
@@ -32,6 +32,28 @@ describe('pending queue', () => {
   beforeEach(() => {
     resetEntityTsForTests();
     queue = makeQueue().queue;
+  });
+
+  it('drops only replaced snapshot IDs, including after a restart', () => {
+    const { queue, storage, userId } = makeQueue();
+    const op = { type: SyncTypes.BookShelf, op: 'removeItem' as const, entityId: 'book', clientUpdatedAt: 10 };
+    queue.enqueueOp(op);
+    queue.enqueueOp({ ...op, entityId: 'new' });
+    queue.enqueueOp({ ...op, type: SyncTypes.PhotoShelf, entityId: 'photo' });
+    const before = queue.snapshotPendingOps();
+    queue.enqueueOp({ ...op, entityId: 'new', clientUpdatedAt: 20 });
+    queue.discardReplacedOps(before, new Set([SyncTypes.BookShelf]));
+    const restored = makeQueue({ storage, userId }).queue.peekPendingOps();
+    assert.deepEqual(restored.map(o => o.entityId).sort(), ['new', 'photo']);
+    assert.equal(restored.find(o => o.entityId === 'new')?.clientUpdatedAt, 20);
+  });
+
+  it('retains the old queue if replacement could not be persisted', () => {
+    const { queue, storage } = makeQueue();
+    queue.enqueueOp({ type: SyncTypes.BookShelf, op: 'removeItem', entityId: 'book', clientUpdatedAt: 10 });
+    storage.removeItem = () => {};
+    assert.throws(() => queue.discardReplacedOps(queue.snapshotPendingOps(), new Set([SyncTypes.BookShelf])));
+    assert.equal(queue.peekPendingOps().length, 1);
   });
 
   it('enqueues and merges same-key ops', () => {

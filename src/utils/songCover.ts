@@ -1,5 +1,5 @@
 import type { SongInfo } from '@wuji-tauri/source-extension';
-import { joinSongArtists } from '@wuji-tauri/components';
+import { joinSongArtists } from '@wuji-tauri/components/components/cards/song/index.ts';
 
 export async function getSongCover(song: SongInfo): Promise<SongInfo> {
   if (!song.name)

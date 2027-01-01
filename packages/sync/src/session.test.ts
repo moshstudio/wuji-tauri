@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it } from 'node:test'; // eslint-disable-line test/no-import-node-test -- 仓库测试用 node:test，未安装 vitest
+import { beforeEach, describe, it } from 'node:test';
 import { resetEntityTsForTests } from './clock';
 import { canUseCloudSync } from './fsm';
 import { createPendingQueue } from './queue';

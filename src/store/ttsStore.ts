@@ -21,7 +21,7 @@ import { createSharedTask } from '@/utils/sharedTask';
 import { createTtsAudioEngine } from '@/utils/tts/audioEngine';
 import { loadProxiedImageDataUrl } from '@/utils/tts/cover';
 import { TTS_VOICES } from '@/utils/tts/voices';
-import { readVoiceStream } from '@/utils/tts/voiceStream';
+import { loadForPlayback, readVoiceStream } from '@/utils/tts/voiceStream';
 import { useBookStore } from './bookStore';
 import { useDisplayStore } from './displayStore';
 import { tauriAddPluginListener } from './utils';
@@ -324,18 +324,19 @@ export const useTTSStore = defineStore('ttsStore', () => {
     });
 
     const message = paragraph.content;
-    let cached = await loadVoice(message, voice, rate);
+    const load = (text: string) => loadForPlayback(() => loadVoice(text, voice, rate), valid);
+    let cached = await load(message);
     if (!valid())
       return;
     // 没有词边界时，续读只合成未读部分，避免从段首重播。
     const partial = cached && !cached.timeline.length && seekCharIndex > 0;
     if (partial) {
-      cached = await loadVoice(message.slice(seekCharIndex), voice, rate);
+      cached = await load(message.slice(seekCharIndex));
       if (!valid())
         return;
     }
-    if (!cached?.blob.size) {
-      showFailToast('语音生成失败');
+    if (!cached) {
+      showFailToast('语音生成多次失败，请稍后重试');
       stop();
       return;
     }

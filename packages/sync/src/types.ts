@@ -8,6 +8,9 @@ export enum SyncTypes {
   BookHistory = 'BookHistory',
   ComicHistory = 'ComicHistory',
   VideoHistory = 'VideoHistory',
+  SongHistory = 'SongHistory',
+  SongProgress = 'SongProgress',
+  SongQueue = 'SongQueue',
 }
 
 export const SYNC_TYPE_LABELS: Record<SyncTypes, string> = {
@@ -20,6 +23,9 @@ export const SYNC_TYPE_LABELS: Record<SyncTypes, string> = {
   [SyncTypes.BookHistory]: '书籍历史',
   [SyncTypes.ComicHistory]: '漫画历史',
   [SyncTypes.VideoHistory]: '影视历史',
+  [SyncTypes.SongHistory]: '音乐播放历史',
+  [SyncTypes.SongProgress]: '音乐播放进度',
+  [SyncTypes.SongQueue]: '音乐播放队列',
 };
 
 export const ALL_SYNC_TYPES = Object.values(SyncTypes);
@@ -59,7 +65,10 @@ export function syncOpKey(op: Pick<SyncPatchConflict, 'type' | 'op' | 'entityId'
   return `${op.type}|${op.op}|${op.entityId}|${op.parentId || ''}`;
 }
 
-export function isStructureOp(op: SyncOpName): boolean {
+export function isStructureOp(op: SyncOpName, type?: SyncTypes): boolean {
+  // 同一条历史会随翻页和播放反复更新。只有收藏的 upsertItem 需要快速提交。
+  if (op === 'upsertItem' && (type === SyncTypes.BookHistory || type === SyncTypes.ComicHistory || type === SyncTypes.VideoHistory || type === SyncTypes.SongHistory || type === SyncTypes.SongProgress || type === SyncTypes.SongQueue))
+    return false;
   return op !== 'updateProgress';
 }
 
@@ -81,7 +90,14 @@ export interface SyncTypeChanges {
   changes: SyncEntityChange[];
 }
 
+export interface SyncPageToken {
+  type: SyncTypes;
+  version: number;
+  id: string;
+}
+
 export interface SyncChangesResponse {
+  next?: SyncPageToken;
   results: SyncTypeChanges[];
 }
 

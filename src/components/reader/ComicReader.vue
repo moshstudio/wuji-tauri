@@ -4,25 +4,27 @@ import type {
   ComicContent,
   ComicItem,
 } from '@wuji-tauri/source-extension';
+
 import type { ComicSource } from '@/types';
 import { LiquidGlassContainer } from '@tinymomentum/liquid-glass-vue';
 import { LoadImage } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
-import { onActivated, onDeactivated, onMounted, ref, watch } from 'vue';
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useTemplateRef, watch } from 'vue';
 import ReaderDirectory from '@/components/reader/ReaderDirectory.vue';
 import ReaderHeader from '@/components/reader/ReaderHeader.vue';
 import ReaderToolbar from '@/components/reader/ReaderToolbar.vue';
 import { router } from '@/router';
 import { useDisplayStore } from '@/store';
 import { useBackStore } from '@/store/backStore';
+import { comicPage, visibleComicPage } from '@/utils/comicPage';
 
-defineProps<{
+const props = defineProps<{
   comic?: ComicItem;
   comicSource?: ComicSource;
   chapterList?: ComicChapter[];
   chapter?: ComicChapter;
   chapterContent?: ComicContent;
-  onImageLoaded: (content: ComicContent) => void;
+  onImageLoaded: (content: ComicContent, page: number) => void;
   inShelf: boolean;
   addToShelf: () => void;
   showSetting: () => void;
@@ -38,6 +40,45 @@ const backStore = useBackStore();
 const displayStore = useDisplayStore();
 
 const { showTabBar } = storeToRefs(displayStore);
+const scrollContainer = useTemplateRef('scrollContainer');
+const strip = useTemplateRef('strip');
+let anchor: number | undefined;
+let frame = 0;
+const loaded = new Set<number>();
+
+function locate() {
+  const container = scrollContainer.value;
+  const pages = strip.value?.children;
+  if (!container || !pages?.length || !props.chapterContent || !container.clientHeight)
+    return;
+  const top = (index: number) => (pages[index] as HTMLElement).offsetTop;
+  if (anchor !== undefined)
+    container.scrollTop = anchor ? top(anchor) : 0;
+  const page = anchor ?? visibleComicPage(pages.length, top, container.scrollTop + container.clientHeight * 0.25);
+  if (loaded.has(page))
+    props.onImageLoaded(props.chapterContent, page);
+}
+
+function scheduleLocate() {
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(locate);
+}
+
+function releaseAnchor() {
+  anchor = undefined;
+}
+
+function imageLoaded(index: number) {
+  loaded.add(index);
+  scheduleLocate();
+}
+
+watch(() => props.chapterContent, (content) => {
+  loaded.clear();
+  anchor = comicPage(props.chapter?.readingPage, content?.photos.length ?? 0);
+  locate();
+}, { flush: 'post' });
+onBeforeUnmount(() => cancelAnimationFrame(frame));
 
 const bubbleOffset = ref({
   x: 2000,
@@ -88,7 +129,8 @@ onDeactivated(() => {
   >
     <!-- 顶部菜单 -->
     <div
-      class="top_menu absolute left-0 top-0 z-[5] flex w-full flex-col gap-2 bg-[var(--van-background)] p-2 shadow transition"
+      :class="displayStore.isAppView ? 'fixed' : 'absolute'"
+      class="top_menu left-0 top-0 z-[5] flex w-full flex-col gap-2 bg-[var(--van-background)] p-2 shadow transition"
     >
       <ReaderHeader
         :title="comic?.title" :chapter="chapter?.title" :source="comicSource?.item.name" :in-shelf="inShelf"
@@ -97,11 +139,18 @@ onDeactivated(() => {
       />
     </div>
     <div
-      v-remember-scroll
+      ref="scrollContainer"
       class="comic-scroll-container flex h-full w-full overflow-y-auto"
+      tabindex="0"
+      @wheel.passive="releaseAnchor"
+      @touchmove.passive="releaseAnchor"
+      @pointerdown="releaseAnchor"
+      @keydown="releaseAnchor"
+      @scroll.passive="scheduleLocate"
     >
       <div
         id="comic-read-content"
+        ref="strip"
         class="relative w-full py-2 text-justify leading-[0] text-[--van-text-color]"
         @click="() => (showMenu = !showMenu)"
       >
@@ -116,7 +165,7 @@ onDeactivated(() => {
             :compress="false"
             fit="contain"
             :lazy-load="true"
-            :load="() => chapterContent && onImageLoaded(chapterContent)"
+            :load="() => imageLoaded(index)"
           />
         </div>
       </div>
@@ -161,12 +210,13 @@ onDeactivated(() => {
 
     <!-- 底部菜单 -->
     <div
-      class="bottom up-shadow absolute bottom-0 left-0 z-[6] flex w-full flex-col bg-[var(--van-background-2)] p-2 text-[var(--van-text-color)] transition"
+      :class="displayStore.isAppView ? 'fixed pb-[50px]' : 'absolute'"
+      class="bottom up-shadow bottom-0 left-0 z-[6] flex w-full flex-col bg-[var(--van-background-2)] p-2 text-[var(--van-text-color)] transition"
     >
       <ReaderToolbar comic :settings="displayStore.isAndroid" @previous="prevChapter()" @next="nextChapter()" @directory="showChapterList" @settings="showSetting" />
     </div>
     <ReaderDirectory
-      v-model:show="isShowChapterList" position="right"
+      v-model:show="isShowChapterList" :position="displayStore.isAppView ? 'left' : 'right'"
       :chapters="chapterList?.length ? chapterList : comic?.chapters" :current="chapter?.id"
       @select="item => { toChapter(item); showMenu = false }"
     />

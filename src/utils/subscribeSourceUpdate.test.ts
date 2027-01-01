@@ -1,11 +1,93 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test'; // eslint-disable-line test/no-import-node-test
+import { describe, it } from 'node:test';
+import { createMarketRequestQueue } from './marketRequest';
 import {
   formatSubscribeSourcesUpdateNotify,
   isMarketSourceUnavailableMessage,
+  marketFailureReason,
   parseServerErrorMessage,
   readMarketSource,
 } from './subscribeSourceUpdate';
+
+describe('market request queue', () => {
+  function setup() {
+    let time = 0;
+    const starts: number[] = [];
+    const queue = createMarketRequestQueue(() => time, async (ms) => {
+      time += ms;
+    });
+    function send(responses: Response[], current = () => true) {
+      return queue(async () => {
+        starts.push(time);
+        return responses.shift();
+      }, current);
+    }
+    return { starts, send };
+  }
+
+  it('paces a batch of 13 packages and 71 items', async () => {
+    const { starts, send } = setup();
+    await Promise.all(Array.from({ length: 84 }, () => send([new Response()])));
+    assert.deepEqual(starts, Array.from({ length: 84 }, (_, i) => i * 100));
+  });
+
+  it('lets a slow request overlap other reads while limiting concurrency', async () => {
+    let time = 0;
+    const queue = createMarketRequestQueue(() => time, async (ms) => {
+      time += ms;
+    });
+    const starts: number[] = [];
+    const gates: (() => void)[] = [];
+    const tasks = Array.from({ length: 4 }, () => queue(async () => {
+      starts.push(time);
+      await new Promise<void>((resolve) => {
+        gates.push(resolve);
+      });
+      return new Response();
+    }, () => true));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(starts, [0, 100, 200]);
+    gates[1]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(starts, [0, 100, 200, 300]);
+    gates.forEach(release => release());
+    await Promise.all(tasks);
+  });
+
+  it('honors the longest server cooldown and preserves the successful body', async () => {
+    const { starts, send } = setup();
+    const response = await send([
+      new Response(null, { status: 429, headers: { 'Retry-After-short': '1', 'Retry-After-long': '4' } }),
+      new Response(null, { status: 429, headers: { 'Retry-After': '2' } }),
+      new Response('ok'),
+    ]);
+    assert.equal(await response?.text(), 'ok');
+    assert.deepEqual(starts, [0, 4000, 6000]);
+  });
+
+  it('bounds retries, shares cooldown with the next request and leaves 401 alone', async () => {
+    const { starts, send } = setup();
+    const response = await send(Array.from({ length: 3 }, () => new Response('limited', { status: 429 })));
+    assert.equal(await response?.text(), 'limited');
+    assert.match(marketFailureReason(response?.status), /429/);
+    assert.equal((await send([new Response(null, { status: 401 })]))?.status, 401);
+    assert.deepEqual(starts, [0, 1000, 3000, 7000]);
+  });
+
+  it('drops retries after account changes during cooldown', async () => {
+    let active = true;
+    const queue = createMarketRequestQueue(() => 0, async () => {
+      active = false;
+    });
+    let calls = 0;
+    const response = await queue(async () => {
+      calls++;
+      return new Response(null, { status: 429 });
+    }, () => active);
+    assert.equal(response, undefined);
+    assert.equal(calls, 1);
+  });
+});
 
 describe('subscribeSourceUpdate messages', () => {
   it('detects banned and private source errors', () => {

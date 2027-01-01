@@ -35,7 +35,11 @@ impl<R: Runtime, T: Manager<R>> crate::MywebviewExt<R> for T {
 /// Initializes the plugin.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("mywebview")
-        .invoke_handler(tauri::generate_handler![commands::ping, commands::fetch])
+        .invoke_handler(tauri::generate_handler![
+            commands::ping,
+            commands::fetch,
+            commands::shutdown
+        ])
         .setup(|app, api| {
             #[cfg(mobile)]
             let mywebview = mobile::init(app, api)?;
@@ -44,33 +48,16 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             app.manage(mywebview);
             Ok(())
         })
-        .on_event(|app_handle, event| {
-            match event {
-                RunEvent::ExitRequested { .. } => {
-                    #[cfg(desktop)]
-                    {
-                        let handle = app_handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = desktop::cleanup_all_scrap_sessions(&handle).await;
-                        });
-                    }
-                }
-                // 添加窗口事件处理
+        .on_event(|_app, _event| {
+            #[cfg(desktop)]
+            match _event {
+                // CloseRequested 可能被前端拦截并最小化到托盘。
                 RunEvent::WindowEvent {
                     label,
-                    event: tauri::WindowEvent::CloseRequested { .. },
+                    event: tauri::WindowEvent::Destroyed,
                     ..
-                } => {
-                    if label == "main" {
-                        #[cfg(desktop)]
-                        {
-                            let handle = app_handle.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let _ = desktop::cleanup_all_scrap_sessions(&handle).await;
-                            });
-                        }
-                    }
-                }
+                } if label == "main" => _app.mywebview().shutdown(),
+                RunEvent::ExitRequested { .. } => _app.mywebview().shutdown(),
                 _ => {}
             }
         })

@@ -1,7 +1,5 @@
-import type { Ref } from 'vue';
 import type {
   MarketSource,
-  Source,
   SubscribeDetail,
   SubscribeItem,
   SubscribeSource,
@@ -22,35 +20,32 @@ import {
   showSuccessToast,
   showToast,
 } from 'vant';
-import { computed, onMounted, ref, triggerRef, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { router } from '@/router';
 import { SourceType } from '@/types';
 import { SyncTypes } from '@/types/sync';
 import { isMembershipOrderValid } from '@/types/user';
-import { forgetHomeRecommend, invalidateHomeRecommend } from '@/utils/homeRecommend';
+import { invalidateHomeRecommend } from '@/utils/homeRecommend';
 import {
   canAccessExclusiveSource,
   isExclusiveMarketSource,
   isProOnlyMarketSource,
   normalizeMarketSourcePermissions,
 } from '@/utils/marketSource';
-import { formatSubscribeSourcesUpdateNotify, reconcileSourceList } from '@/utils/subscribeSourceUpdate';
+import { formatSubscribeSourcesUpdateNotify, marketFailureReason } from '@/utils/subscribeSourceUpdate';
 import {
   applySubscribeDelete,
+  dropSubscribeTomb,
   upsertSubscribeTomb,
 } from '@/utils/subscribeSyncMerge';
 import { showVipDialog } from '@/utils/vip';
 import { accountReady, currentAccountGuard, useAccountData, waitForAccount } from './accountData';
-import { useBookStore } from './bookStore';
 import { enqueueOp } from './cloudSyncOps';
-import { useComicStore } from './comicStore';
 import { useDisplayStore } from './displayStore';
 import { useExtensionStore } from './extensionStore';
-import { usePhotoStore } from './photoStore';
 import { useServerStore } from './serverStore';
-import { useSongStore } from './songStore';
+import { useSourceRuntime } from './sourceRuntime';
 import { createKVStore } from './utils';
-import { useVideoStore } from './videoStore';
 
 export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
   const kvStorage = createKVStore('subscribeSourceStore');
@@ -59,24 +54,6 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
   const displayStore = useDisplayStore();
   const serverStore = useServerStore();
   const extensionStore = useExtensionStore();
-  const bookStore = useBookStore();
-  const comicStore = useComicStore();
-  const photoStore = usePhotoStore();
-  const songStore = useSongStore();
-  const videoStore = useVideoStore();
-
-  const { photoSources } = storeToRefs(photoStore);
-  const { songSources } = storeToRefs(songStore);
-  const { bookSources } = storeToRefs(bookStore);
-  const { comicSources } = storeToRefs(comicStore);
-  const { videoSources } = storeToRefs(videoStore);
-  const sourceLists = new Map<string, Ref<Source[]>>([
-    [SourceType.Photo, photoSources],
-    [SourceType.Song, songSources],
-    [SourceType.Book, bookSources],
-    [SourceType.Comic, comicSources],
-    [SourceType.Video, videoSources],
-  ]);
 
   const subscribeSources = useAccountData<SubscribeSource[]>(
     SyncTypes.SubscribeSource,
@@ -85,6 +62,9 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     storage,
     1000,
   );
+
+  const { getSource, removeSource, removeFromSource, addToSource, loadSubscribeSources }
+    = useSourceRuntime(subscribeSources);
 
   const subscribeTombs = useAccountData<SubscribeTomb[]>(
     SyncTypes.SubscribeSource,
@@ -114,7 +94,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     );
   };
 
-  const enqueueSubscribeContent = (source: SubscribeSource) => {
+  const enqueueSubscribeContent = (source: SubscribeSource, reimport = false) => {
     const contentUpdatedAt = Date.now();
     (source as SubscribeSource & { contentUpdatedAt?: number }).contentUpdatedAt
       = contentUpdatedAt;
@@ -126,6 +106,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
         ..._.cloneDeep(source),
         _sync: {
           intent: 'content',
+          ...(reimport && { reimport: true }),
           contentUpdatedAt,
         },
       },
@@ -175,7 +156,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     });
   };
 
-  const addSubscribeSource = async (source: SubscribeSource) => {
+  const addSubscribeSource = async (source: SubscribeSource, explicitImport = true) => {
     const index = subscribeSources.value.findIndex(
       item => item.detail.id === source.detail.id,
     );
@@ -185,7 +166,10 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     else {
       subscribeSources.value.push(source);
     }
-    enqueueSubscribeContent(source);
+    const reimport = explicitImport && index < 0 && getSubscribeTombs().some(t => t.sourceId === source.detail.id);
+    if (reimport)
+      setSubscribeTombs(dropSubscribeTomb(getSubscribeTombs(), source.detail.id));
+    enqueueSubscribeContent(source, reimport);
   };
 
   const removeSubscribeSource = async (source: SubscribeSource) => {
@@ -342,13 +326,15 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
         url.disable = true;
       });
       source.disable = true;
-      enqueueSubscribeFlags(
-        source,
-        (source.detail?.urls || []).map(url => ({
-          id: url.id,
-          disable: true,
-        })),
-      );
+      if (notify) {
+        enqueueSubscribeFlags(
+          source,
+          (source.detail?.urls || []).map(url => ({
+            id: url.id,
+            disable: true,
+          })),
+        );
+      }
       disabledNames.push(source.detail?.name || '专属源');
     }
     if (disabledNames.length) {
@@ -390,7 +376,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
                 silent: true,
               }));
           if (marketSource)
-            persistSourcePermissions(source, marketSource.permissions);
+            persistSourcePermissions(source, marketSource.permissions, false);
         }),
       ),
     );
@@ -411,20 +397,25 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
   const applySourceDisabled = (
     source: SubscribeSource,
     disable: boolean,
+    items = source.detail?.urls || [],
   ) => {
-    source.detail?.urls.forEach((url) => {
-      url.disable = disable;
+    const flags = items.map(item => ({ id: item.id, disable }));
+    // 单独恢复一个订阅项时，不能顺带启用停用期间新增的其他项。
+    if (source.disable && !disable && items !== source.detail?.urls) {
+      for (const other of source.detail?.urls || []) {
+        if (!other.disable && !items.includes(other)) {
+          other.disable = true;
+          flags.push({ id: other.id, disable: true });
+        }
+      }
+    }
+    items.forEach((item) => {
+      item.disable = disable;
     });
-    source.disable = disable;
+    source.disable = disable && (source.detail?.urls || []).every(item => item.disable);
     if (!disable)
-      invalidateSourceItems(source.detail?.urls);
-    enqueueSubscribeFlags(
-      source,
-      (source.detail?.urls || []).map(url => ({
-        id: url.id,
-        disable,
-      })),
-    );
+      invalidateSourceItems(items);
+    enqueueSubscribeFlags(source, flags);
   };
 
   const setSourceDisabled = (
@@ -466,30 +457,33 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
   ) => {
     if (!disable && !assertCanEnableSource(source))
       return false;
-    item.disable = disable;
-    if (disable) {
-      if (source.detail?.urls.every(url => url.disable)) {
-        source.disable = true;
-      }
-    }
-    else {
-      source.disable = false;
-      invalidateHomeRecommend(item.id);
-    }
-    enqueueSubscribeFlags(source, [{ id: item.id, disable }]);
+    applySourceDisabled(source, disable, [item]);
     return true;
   };
 
-  const enableSubscribeItemById = (sourceId: string): boolean => {
+  const disableSubscribeItems = (targets: ReadonlySet<SubscribeItem>) => {
+    let changed = 0;
+    for (const source of subscribeSources.value) {
+      if (source.disable)
+        continue;
+      // 只处理仍属于当前订阅包的原始检测项，避免误禁用同 ID 的替换源。
+      const items = (source.detail?.urls || []).filter(item => !item.disable && targets.has(item));
+      if (items.length) {
+        applySourceDisabled(source, true, items);
+        changed += items.length;
+      }
+    }
+    if (changed)
+      loadSubscribeSources();
+    return changed;
+  };
+
+  const enableSubscribeItemById = (sourceId: string, type?: SourceType): boolean => {
     for (const subscribe of subscribeSources.value) {
-      const item = subscribe.detail?.urls?.find(u => u.id === sourceId);
+      const item = subscribe.detail?.urls?.find(u => u.id === sourceId && (!type || u.type?.toLowerCase() === type));
       if (item) {
-        if (!assertCanEnableSource(subscribe))
+        if (!setSubscribeItemDisabled(subscribe, item, false))
           return false;
-        item.disable = false;
-        subscribe.disable = false;
-        invalidateHomeRecommend(item.id);
-        enqueueSubscribeFlags(subscribe, [{ id: item.id, disable: false }]);
         loadSubscribeSources();
         return true;
       }
@@ -539,27 +533,6 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
 
   const _checkTs = useStorage('subscribeSourceUpdateCheckTs', 0);
 
-  const getSource = (item: SubscribeItem) => {
-    switch (item.type) {
-      case SourceType.Photo:
-        return photoStore.getPhotoSource(item.id);
-      case SourceType.Song:
-        return songStore.getSongSource(item.id);
-      case SourceType.Book:
-        return bookStore.getBookSource(item.id);
-      case SourceType.Comic:
-        return comicStore.getComicSource(item.id);
-      case SourceType.Video:
-        return videoStore.getVideoSource(item.id);
-      default:
-        return undefined;
-    }
-  };
-
-  function removeSource(item: SubscribeItem) {
-    removeFromSource(item.id, item.type);
-  }
-
   const addSubscribeSourceAction = async (
     url: string,
     raise: boolean = false,
@@ -600,17 +573,13 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
           showToast(`添加 ${item.name} 订阅源失败`);
         }
       }
-      if (source.detail.urls.every(item => item.disable)) {
-        source.disable = true;
+      for (const item of source.detail.urls) {
+        item.disable = source.disable || (oldSource?.detail.urls.find(s => s.id === item.id)?.disable ?? !!item.disable);
       }
-      source.detail.urls.forEach((item) => {
-        item.disable
-          = oldSource?.detail.urls.find(s => s.id === item.id)?.disable
-            || false;
-      });
+      source.disable ||= !!source.detail.urls.length && source.detail.urls.every(item => item.disable);
       if (!current())
         return false;
-      addSubscribeSource(source);
+      await addSubscribeSource(source, !oldSource);
       if (oldSource)
         invalidateSourceItems(source.detail.urls);
       // 仅同步已启用源到运行时，不拉取推荐内容（进入对应页面时再加载）
@@ -629,16 +598,9 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     }
   };
 
-  function removeFromSource(itemId: string, sourceType: SourceType) {
-    extensionStore.deleteSourceClass(itemId);
-    forgetHomeRecommend(itemId);
-    const list = sourceLists.get(sourceType);
-    if (list)
-      list.value = list.value.filter(source => source.item.id !== itemId);
-  }
-
   const addMarketSource = async (
     marketSource: MarketSource,
+    onFailure?: (reason: string) => void,
   ): Promise<boolean> => {
     const current = currentAccountGuard();
     let needPermission = true;
@@ -704,12 +666,8 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
             : oldSource?.permissions,
         ),
       };
-      const addedForRollback: { id: string; type: SourceType }[] = [];
       const abortImport = (message: string) => {
-        for (const { id, type } of addedForRollback) {
-          removeFromSource(id, type);
-        }
-        addedForRollback.length = 0;
+        onFailure?.(message);
         showToast(message);
         return false;
       };
@@ -718,9 +676,14 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
           if (sourceContent._id) {
             extensionStore.deleteSourceClass(sourceContent._id);
           }
-          const sc = await extensionStore.getSourceClass(sourceContent);
+          let reason = '扩展加载失败';
+          const sc = await extensionStore.getSourceClass(sourceContent, (message) => {
+            reason = message;
+          });
+          if (!current())
+            return false;
           if (!sc) {
-            return abortImport(`添加 ${marketSource.name} 订阅源失败`);
+            return abortImport(`${sourceContent.name}：${reason}`);
           }
           const item = {
             id: sc.id,
@@ -730,7 +693,6 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
             url: sourceContent.url,
           };
           // 先写入订阅包；运行时注入与内容加载由 loadSubscribeSources / 页面懒加载负责
-          addedForRollback.push({ id: sc.id, type: sourceContent.type });
           source.detail.urls.push(item);
         }
         catch (error) {
@@ -744,17 +706,13 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
             : '该订阅包没有可导入的源';
         return abortImport(message);
       }
-      if (source.detail.urls.every(item => item.disable)) {
-        source.disable = true;
+      for (const item of source.detail.urls) {
+        item.disable = source.disable || (oldSource?.detail.urls.find(s => s.id === item.id)?.disable ?? !!item.disable);
       }
-      source.detail.urls.forEach((item) => {
-        item.disable
-          = oldSource?.detail.urls.find(s => s.id === item.id)?.disable
-            || false;
-      });
+      source.disable ||= !!source.detail.urls.length && source.detail.urls.every(item => item.disable);
       if (!current())
         return false;
-      addSubscribeSource(source);
+      await addSubscribeSource(source, !oldSource);
       if (oldSource)
         invalidateSourceItems(source.detail.urls);
       loadSubscribeSources();
@@ -844,7 +802,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
       source.detail.urls.push(item);
       if (!current())
         return false;
-      addSubscribeSource(source);
+      await addSubscribeSource(source, !oldSource);
       loadSubscribeSources();
       return true;
     }
@@ -862,6 +820,12 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
       showToast('请先添加订阅源');
       return;
     }
+    await updateBatch(source ? [source] : [...subscribeSources.value], skipSameVersion);
+  };
+
+  async function updateBatch(targets: SubscribeSource[], skipSameVersion: boolean) {
+    if (!targets.length)
+      return;
     showLoadingToast({
       message: '正在更新订阅源',
       closeOnClick: true,
@@ -869,6 +833,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     });
     const t = displayStore.showToast();
     const failed: string[] = [];
+    let firstFailure = '';
     const skippedExclusive: string[] = [];
     const unavailable: string[] = [];
 
@@ -899,6 +864,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
             }
             const marketSource = result.source;
             if (!marketSource) {
+              firstFailure ||= `${sourceName}：${marketFailureReason(result.status, result.errorMessage)}`;
               failed.push(sourceName);
               return;
             }
@@ -918,7 +884,9 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
                 && marketSource.version === source.detail.version
               )
             ) {
-              const success = await addMarketSource(marketSource);
+              const success = await addMarketSource(marketSource, (reason) => {
+                firstFailure ||= `${sourceName}：${reason}`;
+              });
               if (!success) {
                 failed.push(marketSource.name);
               }
@@ -936,100 +904,30 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
         failed.push(sourceName);
       }
     };
-    if (!source) {
-      const limit = pLimit(1);
-      await Promise.all(
-        subscribeSources.value.map(item => limit(() => update(item))),
-      );
-    }
-    else {
-      await update(source);
-    }
-    await enforceExclusiveSourceAccess(false);
-    loadSubscribeSources();
+    try {
+      const limit = pLimit(3);
+      await Promise.all(targets.map(item => limit(() => update(item))));
+      if (!current())
+        return;
+      await enforceExclusiveSourceAccess(false);
+      if (!current())
+        return;
+      loadSubscribeSources();
 
-    const notify = formatSubscribeSourcesUpdateNotify({
-      updatingOne: !!source,
-      failed,
-      unavailable,
-      skippedExclusive,
-    });
-    showNotify({
-      type: notify.type,
-      message: notify.message,
-      duration: 2000,
-    });
-    displayStore.closeToast(t);
-  };
-
-  function addToSource(source: Source, load: boolean = false) {
-    const type = source.item.type.toLowerCase();
-    const list = sourceLists.get(type);
-    if (!list)
-      return;
-    extensionStore.deleteSourceClass(source.item.id);
-    const existing = list.value.find(entry => entry.item.id === source.item.id);
-    if (existing)
-      existing.item = source.item;
-    else
-      list.value.push(source);
-    triggerRef(list);
-
-    if (!load)
-      return;
-    const target = existing || source;
-    switch (type) {
-      case SourceType.Photo:
-        photoStore.photoRecommendList(target);
-        break;
-      case SourceType.Song:
-        songStore.songRecommendPlayist(target);
-        songStore.songRecommendSong(target);
-        break;
-      case SourceType.Book:
-        bookStore.bookRecommendList(target);
-        break;
-      case SourceType.Comic:
-        comicStore.comicRecommendList(target);
-        break;
-      case SourceType.Video:
-        videoStore.videoRecommendList(target);
-        break;
+      const notify = formatSubscribeSourcesUpdateNotify({
+        updatingOne: targets.length === 1,
+        failed,
+        unavailable,
+        skippedExclusive,
+      });
+      showNotify({
+        type: notify.type,
+        message: firstFailure ? `${notify.message}\n${firstFailure}` : notify.message,
+        duration: firstFailure ? 5000 : 2000,
+      });
     }
-  }
-
-  /**
-   * 仅将已启用的订阅项同步到各类型运行时 store，不拉取推荐内容。
-   * 推荐内容由各列表页首次进入（或启用后首次返回）时按需加载。
-   * @param _load 兼容旧调用，已忽略
-   * @param _loadDelay 兼容旧调用，已忽略
-   */
-  function loadSubscribeSources(_load?: boolean, _loadDelay = 2000) {
-    const enabled = new Map<string, SubscribeItem[]>();
-    for (const source of subscribeSources.value) {
-      for (const item of source.detail?.urls || []) {
-        if (item.disable)
-          continue;
-        const type = item.type.toLowerCase();
-        const items = enabled.get(type) || [];
-        items.push(item);
-        enabled.set(type, items);
-      }
-    }
-    for (const [type, list] of sourceLists) {
-      const changes = reconcileSourceList(list.value, enabled.get(type) || []);
-      for (const id of changes.removed) {
-        extensionStore.deleteSourceClass(id);
-        forgetHomeRecommend(id);
-      }
-      for (const id of changes.updated) {
-        extensionStore.deleteSourceClass(id);
-        invalidateHomeRecommend(id);
-      }
-      for (const id of changes.added)
-        invalidateHomeRecommend(id);
-      if (changes.sources !== list.value)
-        list.value = changes.sources;
+    finally {
+      displayStore.closeToast(t);
     }
   }
 
@@ -1098,13 +996,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     }
     _checkTs.value = Date.now();
     await onLoaded();
-    if (!isEmpty.value) {
-      for (const source of subscribeSources.value) {
-        if (source.url === 'marketSource') {
-          await updateSubscribeSources(source, true);
-        }
-      }
-    }
+    await updateBatch(subscribeSources.value.filter(source => source.url === 'marketSource'), true);
     void syncExclusiveSourceAccess();
   };
 
@@ -1197,6 +1089,7 @@ export const useSubscribeSourceStore = defineStore('subscribeSource', () => {
     setSourceDisabled,
     setAllSourcesDisabled,
     setSubscribeItemDisabled,
+    disableSubscribeItems,
     enableSubscribeItemById,
     canEnableSubscribeSource,
     assertCanEnableSource,

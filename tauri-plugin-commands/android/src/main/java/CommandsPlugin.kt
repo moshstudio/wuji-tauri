@@ -1,6 +1,7 @@
 package tauri.plugin.commands
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.res.Configuration
@@ -11,6 +12,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
 
 @InvokeArg
 class SetStatusBarArgs {
@@ -223,6 +225,23 @@ class CommandsPlugin(private val activity: Activity) : Plugin(activity) {
         ret.put("value", file?.exists() == true)
         invoke.resolve(ret)
 
+    }
+
+    @Command
+    fun openDownload(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val file = File(args.getString("path"))
+        val openFile = args.getBoolean("openFile")
+        activity.runOnUiThread {
+            try {
+                DownloadOpener(activity).open(file, openFile)
+                invoke.resolve()
+            } catch (e: ActivityNotFoundException) {
+                invoke.reject("没有可打开此文件的应用")
+            } catch (e: Exception) {
+                invoke.reject("无法打开，请检查下载路径和访问权限", e)
+            }
+        }
     }
 
     @Command

@@ -25,5 +25,12 @@ export function playbackProgress(save: (time: number) => void, now = Date.now, i
     flush();
   }
 
-  return { update, flush, end };
+  // 应用其他设备的进度时丢弃旧播放器尚未提交的位置，不触发本机保存。
+  function restore(position: number) {
+    pending = undefined;
+    saved = position;
+    lastWrite = now();
+  }
+
+  return { update, flush, end, restore };
 }

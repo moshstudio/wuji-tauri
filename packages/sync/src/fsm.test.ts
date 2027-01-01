@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test'; // eslint-disable-line test/no-import-node-test -- 仓库测试用 node:test，未安装 vitest
+import { describe, it } from 'node:test';
 import {
   backoffMs,
   debounceDelayMs,
@@ -48,7 +48,8 @@ describe('cloudSyncFsm', () => {
     assert.equal(mapPhaseToStatus('PausedManual'), 'idle');
   });
 
-  it('uses 2s structure debounce and 45s progress debounce', () => {
+  it('uses 2s structure debounce and a 30s progress window', () => {
+    assert.equal(PROGRESS_DEBOUNCE_MS, 30000);
     assert.equal(debounceDelayMs(true), STRUCTURE_DEBOUNCE_MS);
     assert.equal(debounceDelayMs(false), PROGRESS_DEBOUNCE_MS);
   });

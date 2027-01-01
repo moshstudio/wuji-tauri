@@ -1,47 +1,22 @@
 <script setup lang="ts">
-import type { Lyric } from '@/utils/lyric';
 import { storeToRefs } from 'pinia';
 import { showFailToast, showLoadingToast } from 'vant';
-import { computed, ref, watch } from 'vue';
+import { watch } from 'vue';
 import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
 import AppSongPlayView from '@/layouts/app/song/SongPlayView.vue';
 import DesktopSongPlayView from '@/layouts/desktop/song/SongPlayView.vue';
 import { useDisplayStore, useDownloadStore, useSongStore } from '@/store';
 import { useBackStore } from '@/store/backStore';
-import { lyricIndex, orderedLyrics } from '@/utils/lyricPosition';
 
 const downloadStore = useDownloadStore();
 
 const backStore = useBackStore();
 const displayStore = useDisplayStore();
 const songStore = useSongStore();
-const { playingSong, audioCurrent } = storeToRefs(songStore);
+const { playingSong, currentLyrics: lyric, lyricsLoading: loading, activeLyricIndex: activeIndex } = storeToRefs(songStore);
 const { showSongPlayingList } = storeToRefs(displayStore);
 
-const lyric = ref<Lyric>();
-const loading = ref(false);
-const activeIndex = computed(() => lyricIndex(lyric.value ?? [], audioCurrent.value));
-watch(playingSong, async (song, _, onCleanup) => {
-  let stale = false;
-  onCleanup(() => stale = true);
-  lyric.value = undefined;
-  loading.value = !!song?.id;
-  if (!loading.value)
-    return;
-  try {
-    const lines = await songStore.getSongLyric(song);
-    if (!stale)
-      lyric.value = orderedLyrics(lines);
-  }
-  catch {
-    if (!stale)
-      lyric.value = [];
-  }
-  finally {
-    if (!stale)
-      loading.value = false;
-  }
-}, { immediate: true });
+watch(playingSong, () => songStore.ensureCurrentLyrics(), { immediate: true });
 
 async function onDownload() {
   const current = songStore.playbackSource;

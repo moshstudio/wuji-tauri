@@ -1,4 +1,4 @@
-import { joinSongArtists } from '@wuji-tauri/components';
+import { joinSongArtists } from '@wuji-tauri/components/components/cards/song/index.ts';
 import kuwoMusic from './kuwoMusic';
 import miguMusic from './miguMusic';
 
@@ -137,7 +137,7 @@ export function parseLyric(lyric: string): Lyric {
           continue;
         }
         const _time = parseTime(t);
-        if (_time) {
+        if (_time !== null && Number.isFinite(_time)) {
           res.push({
             position: _time,
             lyric: lyricText,

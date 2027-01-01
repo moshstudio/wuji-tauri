@@ -1,64 +1,30 @@
-import type { ClientOptions } from '@wuji-tauri/fetch';
-import type {
-  MarketSource,
-  MarketSourceContent,
-  MarketSourcePermission,
-} from '@wuji-tauri/source-extension';
-import type { SyncPatchConflict } from '@wuji-tauri/sync';
 import type { Announcement } from '@/types/announcement';
-import type { SyncDownloadRecord, SyncUploadItem } from '@/types/cloudSync';
-import type { SyncChangesResponse } from '@/types/cloudSyncChanges';
-import type { CloudSyncOp } from '@/types/cloudSyncOp';
-import type { SyncTypes } from '@/types/sync';
 import type { Feature, MembershipPlan } from '@/types/user';
-import type { MarketPage } from '@/utils/marketFilters';
 import * as os from '@tauri-apps/plugin-os';
 import { useStorageAsync } from '@vueuse/core';
-import { fetch } from '@wuji-tauri/fetch';
 import { plainToClass } from 'class-transformer';
 import { defineStore } from 'pinia';
 import isEmail from 'validator/lib/isEmail';
 import matches from 'validator/lib/matches';
 import {
-  closeDialog,
-  closeNotify,
   showConfirmDialog,
   showDialog,
   showFailToast,
   showLoadingToast,
-  showNotify,
   showSuccessToast,
 } from 'vant';
-import { computed, onMounted, ref, triggerRef, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { router } from '@/router';
 import { isMembershipOrderValid, UserInfo } from '@/types/user';
 import { sleep } from '@/utils';
 import { getDeviceId } from '@/utils/device';
-import {
-  isMarketSourceUnavailableMessage,
-  parseServerErrorMessage,
-  readMarketSource,
-} from '@/utils/subscribeSourceUpdate';
-import { showVipDialog } from '@/utils/vip';
+import { parseServerErrorMessage } from '@/utils/subscribeSourceUpdate';
 import { createKVStore, useDisplayStore } from '.';
+import { createServerClient } from './server/client';
+import { createMarketApi } from './server/market';
+import { createSyncApi } from './server/sync';
 
-/** 传给 sendRequest 的 errorHandler：表示未带 token 却收到 401 */
-export interface SendRequestErrorContext {
-  guestUnauthorized?: boolean;
-}
-
-type SendRequestOptions = RequestInit
-  & ClientOptions & {
-    /** 未登录收到 401 时不提示（仅用于后台拉取等场景） */
-    silentGuest401?: boolean;
-    /** 失败时不弹错误（后台补全权限等） */
-    silent?: boolean;
-    /**
-     * 登录等由用户主动提交的鉴权请求。
-     * 这类 401 是业务失败，不当作「登录已过期」，也不走通用错误弹窗。
-     */
-    authAttempt?: boolean;
-  };
+export type { SendRequestErrorContext } from './server/client';
 
 function readResponseMessage(response?: Response): Promise<string> {
   if (!response || response.status === 0)
@@ -85,21 +51,6 @@ function isGenericAuthFailure(message: string): boolean {
 function isUnverifiedAccountMessage(message: string): boolean {
   return /未验证/.test(message) || isGenericAuthFailure(message);
 }
-
-let API_BASE_URL: string;
-// 开发可在 .env.development 设置 VITE_API_BASE_URL=http://localhost:3000/v1/api/
-API_BASE_URL
-  = import.meta.env.VITE_API_BASE_URL
-    || 'https://wuji-server.moshangwangluo.com/v1/api/';
-
-if (import.meta.env.MODE !== 'development') {
-  API_BASE_URL
-    = import.meta.env.VITE_API_BASE_URL
-      || 'https://wuji-server.moshangwangluo.com/v1/api/';
-}
-
-if (!API_BASE_URL.endsWith('/'))
-  API_BASE_URL += '/';
 
 export const useServerStore = defineStore('serverStore', () => {
   const kvStorage = createKVStore('serverStore');
@@ -191,162 +142,14 @@ export const useServerStore = defineStore('serverStore', () => {
     sessionVersion++;
   }, { flush: 'sync' });
 
-  const _request = async (
-    endpoint: string,
-    options: RequestInit & ClientOptions = {},
-    authAttempt = false,
-  ) => {
-    const version = sessionVersion;
-    const token = accessToken.value;
-    const headers = new Headers(options.headers);
-    if (!headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-
-    if (accessToken.value && accessToken.value !== 'undefined') {
-      headers.set('Authorization', `Bearer ${accessToken.value}`);
-    }
-    try {
-      const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-        ...options,
-        headers,
-      });
-
-      // 会话切换后丢弃旧响应，保留 Response.error() 表示真正的请求失败。
-      if (!authAttempt && ((version !== sessionVersion && endpoint !== 'feature') || (response.status === 401 && token !== accessToken.value)))
-        return undefined;
-      if (response.status === 401) {
-        const hadAuth = !!(
-          accessToken.value && accessToken.value !== 'undefined'
-        );
-        // 登录失败的 401 会清掉失效令牌，但不标记「登录已过期」
-        if (hadAuth && !authAttempt)
-          markSessionExpired();
-        accessToken.value = undefined;
-        userInfo.value = null;
-      }
-      if (response.ok && version === sessionVersion && token === accessToken.value) {
-        if (response.headers.has('new-access-token')) {
-          accessToken.value = response.headers.get('new-access-token');
-        }
-      }
-
-      return response;
-    }
-    catch (error) {
-      return Response.error();
-    }
-  };
-
-  const handleError = (response: Response) => {
-    if (response.status === 500) {
-      showDialog({
-        title: '服务器错误',
-        message: '服务器发生错误，请稍后再试。',
-        showCancelButton: false,
-      });
-    }
-    else {
-      response.text().then(async (data) => {
-        if (data.trim() === '') {
-          showNotify({
-            message: '连接服务器失败，请稍后再试。',
-            onClick: () => {
-              closeNotify();
-            },
-          });
-          return;
-        }
-        try {
-          const json = JSON.parse(data);
-          showDialog({
-            title: '提示',
-            message: String(json.message),
-            showCancelButton: false,
-          });
-        }
-        catch (error) {
-          showDialog({
-            title: '错误',
-            message: data,
-            showCancelButton: false,
-          });
-        }
-      });
-    }
-  };
-
-  const showRequestFailure = (
-    response?: Response,
-    fallback = '操作失败，请稍后再试',
-  ) => {
-    if (response && response.status !== 0) {
-      handleError(response);
-    }
-    else {
-      showFailToast(fallback);
-    }
-  };
-
-  async function sendRequest<T>(
-    endpoint: string,
-    options: SendRequestOptions,
-    successHandler: (response: Response) => Promise<T>,
-  ): Promise<T | undefined>;
-
-  async function sendRequest<T>(
-    endpoint: string,
-    options: SendRequestOptions,
-    successHandler: (response: Response) => Promise<T>,
-    errorHandler: (
-      response?: Response,
-      context?: SendRequestErrorContext,
-    ) => Promise<T>,
-  ): Promise<T>;
-
-  async function sendRequest<T>(
-    endpoint: string,
-    options: SendRequestOptions = {},
-    successHandler: (response: Response) => Promise<T>,
-    errorHandler?: (
-      response?: Response,
-      context?: SendRequestErrorContext,
-    ) => Promise<T | undefined>,
-  ): Promise<T | undefined> {
-    const {
-      silentGuest401 = false,
-      silent = false,
-      authAttempt = false,
-      ...fetchOptions
-    } = options;
-    const sentWithAuth = !!(
-      accessToken.value && accessToken.value !== 'undefined'
-    );
-    const response = await _request(endpoint, fetchOptions, authAttempt);
-    if (!response)
-      return errorHandler?.(undefined, {});
-    if (response.ok) {
-      return await successHandler(response);
-    }
-    else {
-      const guestUnauthorized = response.status === 401 && !sentWithAuth;
-      // 带 token 的 401 视为登录过期：不走通用错误弹窗，改由重新登录流程处理
-      // 登录请求本身的失败由调用方提示，避免和「登录已过期」互相吞掉
-      if (!silent && !authAttempt && response.status !== 401) {
-        handleError(response);
-      }
-      if (response.status === 401 && sentWithAuth && !authAttempt) {
-        void promptSessionExpiredLogin();
-      }
-      if (errorHandler) {
-        return await errorHandler(response, { guestUnauthorized });
-      }
-      if (guestUnauthorized && !silentGuest401 && !silent) {
-        showFailToast('请先登录');
-      }
-      return undefined;
-    }
-  }
+  const client = createServerClient({
+    accessToken,
+    userInfo,
+    version: () => sessionVersion,
+    markSessionExpired,
+    promptSessionExpiredLogin,
+  });
+  const { sendRequest, showRequestFailure } = client;
 
   const fetchUserInfo = async (options?: {
     authAttempt?: boolean;
@@ -382,7 +185,6 @@ export const useServerStore = defineStore('serverStore', () => {
     if (userInfo.value === null)
       return undefined;
     try {
-      await storage.load();
       const raw = await storage.getItem('userInfo');
       if (!raw || raw === 'undefined')
         return undefined;
@@ -463,8 +265,7 @@ export const useServerStore = defineStore('serverStore', () => {
     }, 1000);
   });
 
-  const marketSource = ref<MarketPage>();
-  const myMarketSources = ref<MarketSource[]>([]);
+  const market = createMarketApi(client);
   const membershipPlans = ref<MembershipPlan[]>();
   const isVip = computed(() => {
     return isMembershipOrderValid(userInfo.value?.vipMembershipPlan, now.value);
@@ -740,239 +541,6 @@ export const useServerStore = defineStore('serverStore', () => {
     );
   };
 
-  const getMarketSource = (params: URLSearchParams, signal: AbortSignal) =>
-    sendRequest<MarketPage>(
-      `source/list?${params}`,
-      { signal, silent: true },
-      async response => response.json(),
-    );
-
-  const getMarketSourceIds = (params: URLSearchParams, signal: AbortSignal) =>
-    sendRequest<string[]>(
-      `source/list/ids?${params}`,
-      { signal, silent: true },
-      async response => response.json(),
-    );
-
-  const fetchMarketSourceById = async (
-    id: string,
-    options?: { silent?: boolean },
-  ): Promise<{
-    source?: MarketSource;
-    errorMessage?: string;
-    status?: number;
-    unavailable?: boolean;
-  }> => {
-    interface FetchResult {
-      source?: MarketSource;
-      errorMessage?: string;
-      status?: number;
-      unavailable?: boolean;
-    }
-    return (
-      (await sendRequest<FetchResult>(
-        `source/${id}`,
-        {
-          silent: options?.silent,
-          silentGuest401: !!options?.silent,
-        },
-        async (response) => {
-          const source = await readMarketSource(response);
-          return source ? { source } : { unavailable: true };
-        },
-        async (response) => {
-          let errorMessage = '';
-          if (response) {
-            try {
-              errorMessage = parseServerErrorMessage(await response.json());
-            }
-            catch {
-              errorMessage = '';
-            }
-          }
-          return {
-            errorMessage,
-            status: response?.status,
-            unavailable:
-              isMarketSourceUnavailableMessage(errorMessage)
-              || response?.status === 400
-              || response?.status === 404,
-          };
-        },
-      )) || {}
-    );
-  };
-
-  const getMarketSourceById = async (
-    id: string,
-    options?: { silent?: boolean },
-  ): Promise<MarketSource | undefined> => {
-    const result = await fetchMarketSourceById(id, options);
-    return result.source;
-  };
-
-  const getDefaultMarketSource = async (): Promise<
-    MarketSource | undefined
-  > => {
-    const t = showLoadingToast('获取中');
-    try {
-      return await sendRequest(
-        'source/default',
-        { silent: true },
-        readMarketSource,
-      );
-    }
-    finally {
-      t.close();
-    }
-  };
-
-  const getMyMarketSources = async (): Promise<MarketSource[] | undefined> => {
-    const t = showLoadingToast('获取中');
-    return await sendRequest<MarketSource[] | undefined>(
-      'source/my',
-      {},
-      async (response) => {
-        t.close();
-        const json = await response.json();
-        myMarketSources.value = json;
-        triggerRef(myMarketSources);
-        return json;
-      },
-      async (_response, context) => {
-        t.close();
-        if (context?.guestUnauthorized) {
-          showFailToast('请先登录');
-        }
-        return undefined;
-      },
-    );
-  };
-
-  const createMarketSource = async (data: {
-    name: string;
-    permissions: MarketSourcePermission[];
-    isPublic: boolean;
-  }): Promise<void> => {
-    return await sendRequest<void>(
-      'source',
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-      },
-      async (response) => {
-        const json = await response.json();
-        await getMyMarketSources();
-        return json;
-      },
-    );
-  };
-
-  const likeMarketSource = async (source: MarketSource): Promise<void> => {
-    return await sendRequest<void>(
-      `source/like/${source._id}`,
-      {
-        method: 'POST',
-      },
-      async (response) => {
-        const json = await response.json();
-        return json;
-      },
-    );
-  };
-
-  const updateMarketSource = async (data: MarketSource): Promise<void> => {
-    return await sendRequest<void>(
-      `source` + `/${data._id}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify(data),
-      },
-      async () => {
-        showSuccessToast('更新成功');
-        await sleep(200);
-        await getMyMarketSources();
-      },
-    );
-  };
-
-  const deleteMarketSource = async (data: MarketSource) => {
-    return await sendRequest<void>(
-      `source` + `/${data._id}`,
-      {
-        method: 'DELETE',
-        body: JSON.stringify(data),
-      },
-      async () => {
-        showSuccessToast('删除成功');
-        await sleep(200);
-        await getMyMarketSources();
-      },
-    );
-  };
-
-  const addMarketSourceContent = async (content: MarketSourceContent) => {
-    return await sendRequest<void>(
-      'source-content',
-      {
-        method: 'POST',
-        body: JSON.stringify(content),
-      },
-      async () => {
-        showSuccessToast('添加成功');
-        await sleep(200);
-        await getMyMarketSources();
-      },
-    );
-  };
-
-  const getMarketSourceContent = async (
-    sourceContent: MarketSourceContent,
-  ): Promise<MarketSourceContent | undefined> => {
-    return await sendRequest<MarketSourceContent>(
-      `source-content` + `/${sourceContent._id}`,
-      {},
-      async (response) => {
-        const json = await response.json();
-        return json;
-      },
-    );
-  };
-
-  const updateMarketSourceContent = async (
-    content: MarketSourceContent,
-  ): Promise<MarketSourceContent | undefined> => {
-    return await sendRequest<MarketSourceContent>(
-      `source-content` + `/${content._id}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({
-          name: content.name,
-          code: content.code,
-        }),
-      },
-      async (response) => {
-        const json = await response.json();
-        getMyMarketSources();
-        return json;
-      },
-    );
-  };
-
-  const deleteMarketSourceContent = async (content: MarketSourceContent) => {
-    return await sendRequest(
-      `source-content` + `/${content._id}`,
-      {
-        method: 'DELETE',
-      },
-      async () => {
-        showSuccessToast('删除成功');
-        await sleep(200);
-        await getMyMarketSources();
-      },
-    );
-  };
-
   const getMembershipPlans = async () => {
     return await sendRequest<MembershipPlan[]>(
       'membership',
@@ -1010,217 +578,7 @@ export const useServerStore = defineStore('serverStore', () => {
     );
   };
 
-  const syncToServer = async (
-    data: SyncUploadItem[],
-    options: boolean | { incremental?: boolean; silent?: boolean } = true,
-  ) => {
-    const opts
-      = typeof options === 'boolean'
-        ? { incremental: options, silent: false }
-        : { incremental: options.incremental ?? true, silent: !!options.silent };
-    if (!userInfo.value?.email) {
-      if (!opts.silent)
-        showFailToast('请先登录');
-      return false;
-    }
-    if (!hasFeature.value('cloud_sync')) {
-      if (!opts.silent)
-        showVipDialog('数据同步为会员功能\n请先开通会员');
-      return false;
-    }
-    if (!opts.silent) {
-      showDialog({
-        title: '同步中...',
-        message: '请勿关闭此窗口',
-        showCancelButton: false,
-        showConfirmButton: false,
-      });
-    }
-    return await sendRequest<boolean>(
-      `sync/upload?incremental=${!!opts.incremental}`,
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-        silentGuest401: !!opts.silent,
-      },
-      async () => {
-        if (!opts.silent) {
-          closeDialog();
-          showSuccessToast('同步成功');
-        }
-        return true;
-      },
-      async () => {
-        if (!opts.silent) {
-          closeDialog();
-          showFailToast('同步失败');
-        }
-        return false;
-      },
-    );
-  };
-
-  /** 静默上传：不弹窗；409 时返回冲突数据供客户端再 merge */
-  const syncToServerSilent = async (
-    data: SyncUploadItem[],
-    options: { incremental?: boolean } = {},
-  ): Promise<{
-    ok: boolean;
-    conflict?: boolean;
-    conflicts?: SyncDownloadRecord[];
-  }> => {
-    if (!userInfo.value?.email || !hasFeature.value('cloud_sync')) {
-      return { ok: false };
-    }
-    const response = await _request(
-      `sync/upload?incremental=${!!options.incremental}`,
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-      },
-    );
-    if (response?.ok) {
-      return { ok: true };
-    }
-    if (response?.status === 409) {
-      try {
-        const json = await response.json();
-        return {
-          ok: false,
-          conflict: true,
-          conflicts: json.conflicts || json.message?.conflicts || [],
-        };
-      }
-      catch {
-        return { ok: false, conflict: true, conflicts: [] };
-      }
-    }
-    return { ok: false };
-  };
-
-  /** 条目级精确同步 */
-  const syncPatchSilent = async (
-    ops: CloudSyncOp[],
-  ): Promise<{
-    ok: boolean;
-    applied?: number;
-    skipped?: number;
-    conflicts?: SyncPatchConflict[];
-    appliedMutationIds?: string[];
-  }> => {
-    if (!userInfo.value?.email || !hasFeature.value('cloud_sync')) {
-      return { ok: false };
-    }
-    if (!ops.length)
-      return { ok: true, applied: 0, skipped: 0 };
-    const response = await _request('sync/patch', {
-      method: 'POST',
-      body: JSON.stringify(ops),
-    });
-    if (response?.ok) {
-      try {
-        const json = await response.json();
-        return {
-          ok: true,
-          applied: json.applied,
-          skipped: json.skipped,
-          conflicts: json.conflicts,
-          appliedMutationIds: json.appliedMutationIds,
-        };
-      }
-      catch {
-        return { ok: false };
-      }
-    }
-    return { ok: false };
-  };
-
-  const syncFromServer = async (data: SyncTypes[]) => {
-    if (!userInfo.value?.email) {
-      showFailToast('请先登录');
-      return;
-    }
-    if (!hasFeature.value('cloud_sync')) {
-      showVipDialog('数据同步为会员功能\n请先开通会员');
-      return;
-    }
-    showDialog({
-      title: '下载同步中...',
-      message: '请勿关闭此窗口',
-      showCancelButton: false,
-      showConfirmButton: false,
-    });
-    return await sendRequest(
-      `sync/download?types=${data.join(',')}`,
-      {},
-      async (response) => {
-        closeDialog();
-        const json = await response.json();
-        return json;
-      },
-      async () => {
-        closeDialog();
-        showFailToast('下载同步失败');
-        return false;
-      },
-    );
-  };
-
-  const syncFromServerSilent = async (
-    data: SyncTypes[],
-    since?: string,
-  ): Promise<SyncDownloadRecord[] | false> => {
-    if (!userInfo.value?.email || !hasFeature.value('cloud_sync')) {
-      return false;
-    }
-    const qs = new URLSearchParams({ types: data.join(',') });
-    if (since)
-      qs.set('since', since);
-    const response = await _request(`sync/download?${qs.toString()}`, {});
-    if (response?.ok) {
-      try {
-        return (await response.json()) as SyncDownloadRecord[];
-      }
-      catch {
-        return false;
-      }
-    }
-    return false;
-  };
-
-  /** 条目级增量变更拉取 */
-  const syncChangesSilent = async (
-    requests: Array<{ type: SyncTypes; since?: string }>,
-  ): Promise<SyncChangesResponse | false> => {
-    if (!userInfo.value?.email || !hasFeature.value('cloud_sync')) {
-      return false;
-    }
-    if (!requests.length)
-      return { results: [] };
-    const response = await _request('sync/changes', {
-      method: 'POST',
-      body: JSON.stringify({ requests }),
-    });
-    if (response?.ok) {
-      try {
-        const { results } = await response.json() as SyncChangesResponse;
-        if (!Array.isArray(results) || results.length !== requests.length)
-          return false;
-        const expected = new Set(requests.map(request => request.type));
-        for (const group of results) {
-          if (!expected.delete(group.type as SyncTypes)
-            || !Array.isArray(group.changes) || typeof group.cursor !== 'string' || !group.cursor) {
-            return false;
-          }
-        }
-        return { results };
-      }
-      catch {
-        return false;
-      }
-    }
-    return false;
-  };
+  const sync = createSyncApi(client, () => !!userInfo.value?.email, () => hasFeature.value('cloud_sync'));
 
   const checkTaichiFreeTrail = async () => {
     return await sendRequest<boolean>(
@@ -1278,8 +636,8 @@ export const useServerStore = defineStore('serverStore', () => {
   const clear = async () => {
     accessToken.value = undefined;
     userInfo.value = null;
-    marketSource.value = undefined;
-    myMarketSources.value = [];
+    market.marketSource.value = undefined;
+    market.myMarketSources.value = [];
     resolveSessionExpired();
   };
 
@@ -1288,13 +646,11 @@ export const useServerStore = defineStore('serverStore', () => {
     accessToken,
     userInfo,
     sessionExpired,
-    marketSource,
     isVip,
     isPro,
     isVipOrPro,
     hasFeature,
     isMembershipGatedFeature,
-    myMarketSources,
     membershipPlans,
     featureList,
     fetchFeatures,
@@ -1310,28 +666,10 @@ export const useServerStore = defineStore('serverStore', () => {
     login,
     forgetPasswordEmail,
     resendVerifyEmail,
-    getMarketSource,
-    getMarketSourceIds,
-    getMarketSourceById,
-    fetchMarketSourceById,
-    getDefaultMarketSource,
-    getMyMarketSources,
-    createMarketSource,
-    likeMarketSource,
-    updateMarketSource,
-    deleteMarketSource,
-    addMarketSourceContent,
-    getMarketSourceContent,
-    updateMarketSourceContent,
-    deleteMarketSourceContent,
+    ...market,
     getMembershipPlans,
     getAliPayUrl,
-    syncToServer,
-    syncToServerSilent,
-    syncPatchSilent,
-    syncFromServer,
-    syncFromServerSilent,
-    syncChangesSilent,
+    ...sync,
     checkTaichiFreeTrail,
     taichiFreeTrail,
     logout,

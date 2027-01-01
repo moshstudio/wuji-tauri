@@ -23,13 +23,16 @@ import {
   showToast,
 } from 'vant';
 import { computed, ref, toRef, watch } from 'vue';
+import { videoOverlayTarget } from '@/composables/useVideoOverlayTarget';
 import { router } from '@/router';
 import {
   invokePlugin,
   TASK_PREFIX,
 } from '@/store/download/utils';
 import { bytesToSize, sanitizePathName } from '@/utils';
+import { createShelfSourceLookup } from '@/utils/shelf';
 import { alignVideoUrlForDownload } from '@/utils/videoDownloadProxy';
+import { isHlsVideoSource } from '@/utils/videoPlaybackProxy';
 import { resolveVideoEpisodeUrl } from '@/utils/videoPlayResolver';
 import { showVipDialog } from '@/utils/vip';
 import { askDownloadChoice } from './download/conflict';
@@ -51,16 +54,17 @@ import {
 import {
   doRunVideoCollectionFetcher,
   getVideoCollectionSavePath,
-  getVideoSavePath,
 } from './download/fetchers/video';
 import { downloadState } from './download/progress';
 import { resolveDownloadPlaylist, resolveSingleEpisode, selectionKey, snapshotChapters, snapshotEpisodes } from './download/selection';
+import { videoResumeIssue } from './download/videoResume';
 import { useServerStore } from './serverStore';
 import { useSettingStore } from './settingStore';
 import { useSongCacheStore } from './songCacheStore';
 import { useSongShelfStore } from './songShelfStore';
 import { useSongStore } from './songStore';
 import { useStore } from './store';
+import { useSubscribeSourceStore } from './subscribeSourceStore';
 
 export const useDownloadStore = defineStore('download', () => {
   // --- State ---
@@ -238,6 +242,18 @@ export const useDownloadStore = defineStore('download', () => {
     })();
   }
 
+  const videoSubscriptions = computed(() => {
+    const subscriptions = useSubscribeSourceStore();
+    return createShelfSourceLookup('video', subscriptions.subscribeSources, subscriptions.isLoaded);
+  });
+
+  function getVideoResumeIssue(task: DownloadTask) {
+    return videoResumeIssue(task, id => videoSubscriptions.value(id), (id) => {
+      const source = useStore().getVideoSource(id);
+      return !!source && !source.item.disable;
+    });
+  }
+
   async function resumeTask(id: string) {
     console.log(`[DownloadManager] Resuming task: ${id}`);
     trafficMap.delete(id); // 重置网速统计，避免从旧值跳跃
@@ -265,6 +281,14 @@ export const useDownloadStore = defineStore('download', () => {
 
     const single = bestMatch?.prefix === TASK_PREFIX.MUSIC || bestMatch?.prefix === TASK_PREFIX.VIDEO;
     try {
+      // 在原生端切换为下载中、校验分片前检查来源，避免无法恢复的合集先进入下载状态。
+      if (bestMatch?.prefix === TASK_PREFIX.VIDEO_COLL || (bestMatch?.prefix === TASK_PREFIX.VIDEO && state !== 'pending')) {
+        const issue = getVideoResumeIssue(task);
+        if (issue) {
+          await markTaskError(id, issue.message);
+          return false;
+        }
+      }
       // 单文件先刷新过期链接，合集则需先切换状态才能进入抓取循环。
       if (bestMatch && single && state !== 'pending' && !task.extra?.cacheFile)
         await bestMatch.fetcher(id, task);
@@ -338,17 +362,17 @@ export const useDownloadStore = defineStore('download', () => {
         if (choice === 'resume') {
           if (!(await resumeTask(id)))
             throw new Error('恢复下载失败，请在下载管理中查看');
-          showToast('已恢复下载');
+          showToast({ message: '已恢复下载', teleport: videoOverlayTarget() });
           return true;
         }
       }
       await addTask({ ...params, extra: { ...params.extra, taskKind } }, true);
-      showToast('下载任务已添加');
+      showToast({ message: '下载任务已添加', teleport: videoOverlayTarget() });
       void resumeTask(id);
       return true;
     }
     catch (error) {
-      showFailToast(error instanceof Error ? error.message : String(error));
+      showFailToast({ message: error instanceof Error ? error.message : String(error), teleport: videoOverlayTarget() });
       return false;
     }
     finally {
@@ -469,7 +493,7 @@ export const useDownloadStore = defineStore('download', () => {
     if (!episodeId)
       return;
     if (!source || !videoId)
-      throw new Error('无法恢复下载，请检查视频源和任务信息');
+      throw new Error(getVideoResumeIssue(task)?.message || '视频源已变更，请重试');
 
     const video: VideoItem = {
       id: videoId,
@@ -497,6 +521,7 @@ export const useDownloadStore = defineStore('download', () => {
     await addTask({
       ...task,
       url: downloadTarget.url,
+      extra: { ...task.extra, videoFormat: isHlsVideoSource(downloadTarget) ? 'hls' : 'http' },
       headers: { ...(task.headers || {}), ...(downloadTarget.headers || {}) },
     });
   });
@@ -508,7 +533,7 @@ export const useDownloadStore = defineStore('download', () => {
     const source = store.getVideoSource(task.sourceId);
     const videoId = task.extra?.videoId;
     if (!source || !videoId)
-      throw new Error('无法恢复下载，请检查视频源和任务信息');
+      throw new Error(getVideoResumeIssue(task)?.message || '视频源已变更，请重试');
 
     const video: VideoItem = {
       id: videoId,
@@ -726,33 +751,6 @@ export const useDownloadStore = defineStore('download', () => {
     }, 'collection');
   }
 
-  async function startVideoDownload(
-    video: { id: string; title: string },
-    source: VideoSource,
-    playUrl: string,
-    headers: Record<string, string> = {},
-    episode?: { id: string; title: string },
-    resourceId = '',
-  ) {
-    const key = await selectionKey(source.item.id, video.id, resourceId, episode ? [episode.id] : []);
-    const taskId = `${TASK_PREFIX.VIDEO}${key}`;
-
-    await prepareTask({
-      id: taskId,
-      sourceId: source.item.id,
-      title: episode ? `${video.title} - ${episode.title}` : video.title,
-      url: playUrl,
-      savePath: getVideoSavePath(video, playUrl, episode),
-      category: 'Video',
-      headers,
-      extra: {
-        videoId: video.id,
-        episodeId: episode?.id || '',
-        resourceId,
-      },
-    }, 'single');
-  }
-
   async function startVideoCollectionDownload(
     video: VideoItem,
     source: VideoSource,
@@ -887,13 +885,13 @@ export const useDownloadStore = defineStore('download', () => {
     addTask,
     pauseTask,
     resumeTask,
+    getVideoResumeIssue,
     removeTask,
     removeTasks,
     showInFolder,
     markTaskError,
     setupListener,
     startChapterDownload,
-    startVideoDownload,
     startVideoCollectionDownload,
     startMusicDownload,
     startMusicPlaylistDownload,

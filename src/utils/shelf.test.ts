@@ -1,6 +1,6 @@
 import type { BookShelf, ComicShelf, PhotoShelf, PlaylistInfo, SongShelf, SubscribeSource, VideoShelf } from '@wuji-tauri/source-extension';
 import assert from 'node:assert/strict';
-import { it } from 'node:test'; // eslint-disable-line test/no-import-node-test
+import { it } from 'node:test';
 import { SourceType } from '@wuji-tauri/source-extension/enums';
 import { applyEntityChangesToData, applyPendingOpsToData, mergePhotoShelfData, mergeShelfData, mergeSongShelfData, SyncTypes } from '@wuji-tauri/sync';
 import { chapterPages, latestReading } from './chapterDirectory';
@@ -225,6 +225,12 @@ it('manual merges preserve works and songs with identical provider IDs', () => {
   assert.equal(merged.songPlaylistShelf.length, 2);
   const type = SyncTypes.SongShelf;
   assert.deepEqual(mapShelfData(type, mapShelfData(type, merged, true), false), merged);
+});
+
+it('retains distinct song row keys when removing an earlier track', () => {
+  const before = songRows([a, b, b], '').map(row => row.rowKey);
+  assert.equal(new Set(before).size, 3);
+  assert.deepEqual(songRows([b, b], '').map(row => row.rowKey), before.slice(1));
 });
 
 it('resolves the right playlist, accepts a new page object, and searches by artist', () => {

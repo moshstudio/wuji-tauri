@@ -1,19 +1,22 @@
-import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
+import { Buffer } from 'node:buffer';
 import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 
-const JWT_RE =
-  /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+const JWT_RE
+  = /eyJ[\w-]+\.[\w-]+\.[\w-]+/g;
 
 const TOKEN_CACHE = path.join(REPO_ROOT, 'tmp/source-repair/.token-cache');
 
 function levelDbDir() {
   const localAppData = process.env.LOCALAPPDATA;
-  if (!localAppData) return null;
+  if (!localAppData)
+    return null;
   return path.join(
     localAppData,
     'com.wuji-app.app',
@@ -35,8 +38,9 @@ function buffersToSearchableText(buf) {
   if (buf.length >= 2) {
     try {
       const u16 = buf.toString('utf16le');
-      parts.push(u16.replace(/\u0000/g, ''));
-    } catch {
+      parts.push(u16.replaceAll('\0', ''));
+    }
+    catch {
       /* ignore */
     }
   }
@@ -45,7 +49,8 @@ function buffersToSearchableText(buf) {
   let compact = '';
   for (let i = 0; i < buf.length; i++) {
     const b = buf[i];
-    if (b !== 0) compact += String.fromCharCode(b);
+    if (b !== 0)
+      compact += String.fromCharCode(b);
   }
   parts.push(compact);
 
@@ -58,14 +63,16 @@ function jwtExp(token) {
       Buffer.from(token.split('.')[1], 'base64url').toString('utf8'),
     );
     return typeof payload.exp === 'number' ? payload.exp : 0;
-  } catch {
+  }
+  catch {
     return 0;
   }
 }
 
 function isJwtExpired(token, skewSec = 30) {
   const exp = jwtExp(token);
-  if (!exp) return false;
+  if (!exp)
+    return false;
   return exp <= Math.floor(Date.now() / 1000) + skewSec;
 }
 
@@ -76,12 +83,14 @@ function collectJwtsNearAccessToken(text) {
   let idx = 0;
   while (idx < lower.length) {
     const at = lower.indexOf(key, idx);
-    if (at === -1) break;
+    if (at === -1)
+      break;
     const windowStart = Math.max(0, at - 80);
     const windowEnd = Math.min(text.length, at + 4096);
     const slice = text.slice(windowStart, windowEnd);
     const matches = slice.match(JWT_RE);
-    if (matches?.length) found.push(...matches);
+    if (matches?.length)
+      found.push(...matches);
     idx = at + key.length;
   }
   return found;
@@ -93,9 +102,10 @@ function collectAnyJwts(text) {
 
 function pickBestJwt(tokens) {
   const unique = [...new Set(tokens.filter(Boolean))];
-  if (!unique.length) return null;
+  if (!unique.length)
+    return null;
   unique.sort((a, b) => jwtExp(b) - jwtExp(a));
-  const fresh = unique.find((token) => !isJwtExpired(token));
+  const fresh = unique.find(token => !isJwtExpired(token));
   return fresh ?? unique[0];
 }
 
@@ -108,11 +118,12 @@ async function scanLevelDb() {
   let entries;
   try {
     entries = await readdir(dir);
-  } catch {
+  }
+  catch {
     return null;
   }
 
-  const files = entries.filter((f) => /\.(ldb|log)$/i.test(f));
+  const files = entries.filter(f => /\.(?:ldb|log)$/i.test(f));
   const nearTokens = [];
   const anyTokens = [];
 
@@ -121,7 +132,8 @@ async function scanLevelDb() {
     let buf;
     try {
       buf = await readFile(filePath);
-    } catch {
+    }
+    catch {
       continue;
     }
     const text = buffersToSearchableText(buf);
@@ -133,11 +145,13 @@ async function scanLevelDb() {
 }
 
 async function readTokenCache() {
-  if (!existsSync(TOKEN_CACHE)) return null;
+  if (!existsSync(TOKEN_CACHE))
+    return null;
   try {
     const raw = (await readFile(TOKEN_CACHE, 'utf8')).trim();
     return raw || null;
-  } catch {
+  }
+  catch {
     return null;
   }
 }
@@ -156,13 +170,16 @@ export async function cacheAccessToken(token) {
  */
 export async function extractAccessToken() {
   const fromEnv = process.env.WUJI_ACCESS_TOKEN?.trim();
-  if (fromEnv) return fromEnv;
+  if (fromEnv)
+    return fromEnv;
 
   const cached = await readTokenCache();
-  if (cached && !isJwtExpired(cached)) return cached;
+  if (cached && !isJwtExpired(cached))
+    return cached;
 
   const fromDb = await scanLevelDb();
-  if (fromDb) return fromDb;
+  if (fromDb)
+    return fromDb;
 
   return null;
 }

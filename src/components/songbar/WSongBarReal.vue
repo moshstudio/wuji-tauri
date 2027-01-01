@@ -1,31 +1,44 @@
 <script setup lang="ts">
 import { joinSongArtists, LoadImage, PlayPauseButton } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import TrackSkipButton from '@/components/songbar/TrackSkipButton.vue';
 import { router } from '@/router';
 import { useDisplayStore, useSongShelfStore, useSongStore } from '@/store';
 import { transTime } from '@/utils';
+import { vSwap } from '@/utils/motion';
+import { mediaKey } from '@/utils/shelfIdentity';
 import PlayModeButton from './PlayModeButton.vue';
 import VolumeControl from './VolumeControl.vue';
 
 const songStore = useSongStore();
 const shelfStore = useSongShelfStore();
-const { playingSong, audioVolume } = storeToRefs(songStore);
+const { playingSong, audioVolume, audioCurrent, audioDuration } = storeToRefs(songStore);
 const { showSongPlayingList } = storeToRefs(useDisplayStore());
 const liked = computed(() => shelfStore.songInLikeShelf(playingSong.value));
+const trackKey = computed(() => playingSong.value && mediaKey(playingSong.value));
 const dragging = ref<number>();
+const duration = computed(() => Number.isFinite(audioDuration.value) ? Math.max(0, audioDuration.value) : 0);
+const position = computed(() => Math.min(duration.value, Math.max(0, dragging.value ?? audioCurrent.value)));
+
+watch(trackKey, () => dragging.value = undefined);
+
+// Vant 在初始化和点击时也会发出取整后的值，只有拖动时才需要预览。
+function preview(value: number) {
+  if (dragging.value !== undefined)
+    dragging.value = value;
+}
 
 function seek(value: number) {
   dragging.value = undefined;
-  if (songStore.audioDuration > 0)
-    songStore.seek(Math.min(value, songStore.audioDuration));
+  if (duration.value > 0)
+    songStore.seek(Math.min(value, duration.value));
 }
 </script>
 
 <template>
   <div class="desktop-bar">
-    <button class="track" aria-label="打开音乐播放页" @click="router.push({ name: 'SongPlayView' })">
+    <button v-swap="[playingSong?.sourceId, playingSong?.id]" class="track" aria-label="打开音乐播放页" @click="router.push({ name: 'SongPlayView' })">
       <LoadImage
         :width="50"
         :height="50"
@@ -53,7 +66,7 @@ function seek(value: number) {
           :disabled="!playingSong?.id" :aria-label="liked ? '取消喜欢' : '喜欢'" :aria-pressed="liked"
           @click="liked ? shelfStore.removeSongFromShelf(playingSong) : shelfStore.addSongToShelf(playingSong)"
         >
-          <Transition name="song-icon">
+          <Transition name="media-icon">
             <van-icon :key="Number(liked)" :name="liked ? 'like' : 'like-o'" size="22" :color="liked ? 'var(--van-danger-color)' : undefined" />
           </Transition>
         </button>
@@ -66,13 +79,13 @@ function seek(value: number) {
         <PlayModeButton />
       </div>
       <div class="flex items-center gap-4 pt-1 text-xs tabular-nums text-[--van-text-color-2]">
-        <span>{{ transTime(dragging ?? songStore.audioCurrent) }}</span>
+        <span>{{ transTime(position) }}</span>
         <van-slider
-          class="min-w-0 flex-1" aria-label="播放进度" :model-value="dragging ?? songStore.audioCurrent"
-          :min="0" :max="songStore.audioDuration || 1" :disabled="!songStore.audioDuration" button-size="12px"
-          @update:model-value="value => dragging = value" @change="seek" @drag-end="dragging = undefined"
+          :key="trackKey" class="min-w-0 flex-1" aria-label="播放进度" :model-value="position"
+          :min="0" :max="duration || 1" :disabled="!duration" button-size="12px"
+          @drag-start="dragging = position" @update:model-value="preview" @change="seek" @drag-end="dragging = undefined"
         />
-        <span>{{ transTime(songStore.audioDuration) }}</span>
+        <span>{{ transTime(duration) }}</span>
       </div>
     </div>
     <div class="flex items-center justify-end gap-2">

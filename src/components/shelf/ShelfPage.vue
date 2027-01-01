@@ -9,12 +9,14 @@ import { computed, onActivated, onDeactivated, ref, shallowRef, watch } from 'vu
 import CompactDropdown from '@/components/CompactDropdown.vue';
 import ContentState from '@/components/ContentState.vue';
 import MNavBar from '@/components/header/MNavBar.vue';
+import MotionCollapse from '@/components/MotionCollapse.vue';
 import { useAndroidOverlayBack } from '@/composables/useAndroidOverlayBack';
 import { useShelfSources } from '@/hooks/useShelfSources';
 import { useShelfTasks } from '@/hooks/useShelfTasks';
 import { router } from '@/router';
 import { useBookChapterStore } from '@/store';
 import { batchEnqueue, enqueueOp } from '@/store/cloudSyncOps';
+import { vSwap } from '@/utils/motion';
 import { changeEntries, collectEntries, describeEntry, entries, filterRows, media, shelfTypes } from '@/utils/shelf';
 import { mediaKey } from '@/utils/shelfIdentity';
 import { showPromptDialog } from '@/utils/usePromptDialog';
@@ -99,7 +101,7 @@ if (kind === 'photo')
   layouts.push({ text: '瀑布流', value: 'waterfall' });
 const filtered = computed(() => filterRows(rows.value, query.value, source.value, state.value, sort.value));
 const list = computed(() => layout.value === 'list');
-const grid = ref<{ reset: () => void }>();
+const grid = ref<{ reset: () => void; animateRemoval: () => void }>();
 const editing = ref(false);
 const selected = ref(new Set<string>());
 const picked = computed(() => filtered.value.filter(row => selected.value.has(row.key)));
@@ -181,7 +183,9 @@ async function nameGroup(group?: Shelf) {
       return;
     group.name = name;
     const { id, createTime } = group;
-    enqueueOp({ type: shelfTypes[kind], op: 'upsertShelf', entityId: id, payload: { id, name, createTime }, clientUpdatedAt: Date.now() });
+    const now = Date.now();
+    Object.assign(group, { _modifiedAt: now });
+    enqueueOp({ type: shelfTypes[kind], op: 'upsertShelf', entityId: id, payload: { id, name, createTime, _modifiedAt: now }, clientUpdatedAt: now });
   }
   else {
     props.create(name);
@@ -235,6 +239,8 @@ function apply(group: Shelf, items: ShelfRow[], target?: Shelf) {
   }
   const keys = new Set(items.map(row => row.key));
   const { changed, ops } = changeEntries(kind, group, keys, target);
+  if (changed)
+    grid.value?.animateRemoval();
   batchEnqueue(() => {
     for (const op of ops)
       enqueueOp(op);
@@ -357,16 +363,18 @@ function select(invert: boolean) {
         </button>
       </template>
       <template #status>
-        <div v-if="progress || query || source || state" class="flex items-center justify-between gap-2 pb-2 text-xs text-[--van-text-color-2]">
-          <span role="status">{{ progress || `找到 ${filtered.length} 项` }}</span>
-          <button class="media-action" @click="progress ? stop() : clearFilters()">
-            {{ progress ? '停止' : '清除筛选' }}
-          </button>
-        </div>
+        <MotionCollapse :show="!!(progress || query || source || state)">
+          <div class="flex items-center justify-between gap-2 pb-2 text-xs text-[--van-text-color-2]">
+            <span role="status">{{ progress || `找到 ${filtered.length} 项` }}</span>
+            <button class="media-action" @click="progress ? stop() : clearFilters()">
+              {{ progress ? '停止' : '清除筛选' }}
+            </button>
+          </div>
+        </MotionCollapse>
       </template>
     </ShelfToolbar>
     <WindowGrid
-      ref="grid" :items="filtered" :item-key="row => row.key"
+      ref="grid" v-swap="[tab, sort, source, state]" :items="filtered" :item-key="row => row.key"
       :kind="list ? 'list' : kind" :large="layout === 'large'"
       :waterfall="layout === 'waterfall'"
     >
@@ -382,24 +390,26 @@ function select(invert: boolean) {
         <ContentState v-else icon="star-o" :title="active ? `这个${folder}还是空的` : '暂无收藏'" action="去发现" @action="router.push({ name: discovery })" />
       </template>
     </WindowGrid>
-    <div v-if="editing" class="media-selection-bar">
-      <span>已选 {{ picked.length }}</span>
-      <button @click="select(false)">
-        全选
-      </button>
-      <button @click="select(true)">
-        反选
-      </button>
-      <button :disabled="!picked.length || !!progress" @click="download(picked)">
-        下载
-      </button>
-      <button v-if="groups.length > 1" :disabled="!picked.length" @click="groupAction(picked, true)">
-        移动
-      </button>
-      <button class="remove text-[--van-danger-color]" :disabled="!picked.length" @click="groupAction(picked, false)">
-        移除
-      </button>
-    </div>
+    <MotionCollapse :show="editing" bottom>
+      <div class="media-selection-bar">
+        <span>已选 {{ picked.length }}</span>
+        <button @click="select(false)">
+          全选
+        </button>
+        <button @click="select(true)">
+          反选
+        </button>
+        <button :disabled="!picked.length || !!progress" @click="download(picked)">
+          下载
+        </button>
+        <button v-if="groups.length > 1" :disabled="!picked.length" @click="groupAction(picked, true)">
+          移动
+        </button>
+        <button class="remove text-[--van-danger-color]" :disabled="!picked.length" @click="groupAction(picked, false)">
+          移除
+        </button>
+      </div>
+    </MotionCollapse>
     <van-action-sheet v-model:show="menu" class="media-sheet" teleport="body" :title="menuTitle" :actions="actions" cancel-text="取消" />
     <van-popup v-model:show="showPreview" teleport="body" closeable destroy-on-close class="w-full bg-transparent" @click="showPreview = false">
       <LoadImage v-if="preview" :src="preview.cover" :headers="preview.headers" fit="contain" width="100%" height="85vh" :compress="false" />

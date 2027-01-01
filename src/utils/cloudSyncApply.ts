@@ -13,6 +13,7 @@ import { useBookShelfStore } from '@/store/bookShelfStore';
 import { enqueueOp, peekPendingOps } from '@/store/cloudSyncOps';
 import { useComicShelfStore } from '@/store/comicShelfStore';
 import { usePhotoShelfStore } from '@/store/photoShelfStore';
+import { useSongActivity } from '@/store/songActivity';
 import { useSongShelfStore } from '@/store/songShelfStore';
 import { useSubscribeSourceStore } from '@/store/subscribeSourceStore';
 import { useVideoShelfStore } from '@/store/videoShelfStore';
@@ -50,6 +51,15 @@ export async function persistType(type: SyncTypes, data: any, applyAccessPolicy 
     case SyncTypes.ComicHistory:
       useComicShelfStore().loadHistorySync(data);
       break;
+    case SyncTypes.SongHistory:
+      useSongActivity().history = data;
+      break;
+    case SyncTypes.SongProgress:
+      useSongActivity().progress = data;
+      break;
+    case SyncTypes.SongQueue:
+      useSongActivity().queue = data;
+      break;
     case SyncTypes.VideoHistory:
       useVideoShelfStore().loadHistorySync(data);
       break;
@@ -82,6 +92,12 @@ function readTypeData(type: SyncTypes, full: boolean): any {
       return useBookShelfStore().bookHistory;
     case SyncTypes.ComicHistory:
       return useComicShelfStore().comicHistory;
+    case SyncTypes.SongHistory:
+      return useSongActivity().history;
+    case SyncTypes.SongProgress:
+      return useSongActivity().progress;
+    case SyncTypes.SongQueue:
+      return useSongActivity().queue;
     case SyncTypes.VideoHistory:
       return useVideoShelfStore().videoHistory;
     default:

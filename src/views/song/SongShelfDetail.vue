@@ -9,6 +9,7 @@ import { computed, onDeactivated, ref, shallowRef, watch } from 'vue';
 import ContentState from '@/components/ContentState.vue';
 import MediaSkeleton from '@/components/grid/MediaSkeleton.vue';
 import MNavBar from '@/components/header/MNavBar.vue';
+import MotionCollapse from '@/components/MotionCollapse.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
 import WindowGrid from '@/components/shelf/WindowGrid.vue';
 import MSongBar from '@/components/songbar/MSongBar.vue';
@@ -35,7 +36,7 @@ const playlist = computed(() => page.value || shelf.value?.playlist);
 const total = computed(() => Number(playlist.value?.list?.totalPage || playlist.value?.totalPage || 1));
 const search = ref('');
 const rows = computed(() => songRows(playlist.value?.list?.list || [], search.value));
-const grid = ref<{ reset: () => void }>();
+const grid = ref<{ reset: () => void; animateRemoval: () => void }>();
 const editing = ref(false);
 const selected = ref(new Set<string>());
 const picked = computed(() => rows.value.filter(row => selected.value.has(row.key)).map(row => row.song));
@@ -178,6 +179,8 @@ async function remove(s: SongShelf, songs: SongInfo[]) {
   if (!ok || s !== shelf.value)
     return;
   const count = shelves.changeSongs(s, songs, false);
+  if (count)
+    grid.value?.animateRemoval();
   showToast(`已移除 ${count} 首`);
   exit();
 }
@@ -252,12 +255,14 @@ function more(song: SongInfo) {
         <span class="media-count">{{ rows.length }} 首</span>
       </div>
       <MediaSkeleton v-if="loading && !rows.length" kind="song" label="正在加载歌曲" class="min-h-0 overflow-hidden" />
-      <WindowGrid v-else ref="grid" :items="rows" :item-key="r => `${r.key}/${r.index}`" kind="song">
+      <WindowGrid v-else ref="grid" :items="rows" :item-key="r => r.rowKey" kind="song">
         <template #default="{ item: r }">
           <div class="media-card flex h-full items-center" :class="{ 'is-selected': editing && selected.has(r.key) }" @contextmenu.prevent="more(r.song)">
-            <button class="flex min-w-0 flex-1 items-center gap-3 py-2 text-left" @click="clickSong(r.song)">
-              <van-icon v-if="editing" :name="selected.has(r.key) ? 'checked' : 'circle'" color="var(--van-primary-color)" size="20" />
-              <LoadImage :src="r.song.picUrl" :headers="r.song.picHeaders" :width="42" :height="42" :radius="5" class="shrink-0">
+            <button class="flex min-w-0 flex-1 items-center gap-3 py-2 text-left" :aria-pressed="editing ? selected.has(r.key) : undefined" @click="clickSong(r.song)">
+              <span class="select-song" :class="{ editing }" aria-hidden="true">
+                <van-icon :key="Number(selected.has(r.key))" :class="{ 'media-reveal': editing }" :name="selected.has(r.key) ? 'checked' : 'circle'" color="var(--van-primary-color)" size="20" />
+              </span>
+              <LoadImage :src="r.song.picUrl" :headers="r.song.picHeaders" :width="42" :height="42" :radius="5" class="shrink-0" reveal-cover>
                 <template #error>
                   <van-icon name="music-o" size="20" />
                 </template>
@@ -267,14 +272,16 @@ function more(song: SongInfo) {
                 <span class="mt-1 block truncate text-xs text-[--van-text-color-2]">{{ r.artists || '未知歌手' }}</span>
               </span>
             </button>
-            <template v-if="!editing">
+            <div class="song-options" :class="{ editing }" :inert="editing">
               <button v-if="shelf.type !== SongShelfType.like" class="media-tool" :aria-label="liked.has(r.key) ? '取消喜欢' : '喜欢'" @click="liked.has(r.key) ? shelves.removeSongFromShelf(r.song) : shelves.addSongToShelf(r.song)">
-                <van-icon :name="liked.has(r.key) ? 'like' : 'like-o'" :color="liked.has(r.key) ? '#e34d69' : undefined" />
+                <Transition name="media-icon">
+                  <van-icon :key="Number(liked.has(r.key))" :name="liked.has(r.key) ? 'like' : 'like-o'" :color="liked.has(r.key) ? '#e34d69' : undefined" />
+                </Transition>
               </button>
               <button class="media-tool" :aria-label="`更多操作 ${r.song.name}`" @click="more(r.song)">
                 <van-icon name="ellipsis" />
               </button>
-            </template>
+            </div>
           </div>
         </template>
         <template #empty>
@@ -283,21 +290,23 @@ function more(song: SongInfo) {
           <ContentState v-else title="暂无歌曲" action="重新加载" @action="toPage(1)" />
         </template>
       </WindowGrid>
-      <div v-if="editing" class="media-selection-bar">
-        已选 {{ picked.length }}
-        <button @click="select(false)">
-          全选
-        </button>
-        <button @click="select(true)">
-          反选
-        </button>
-        <button :disabled="!picked.length" class="text-[--van-primary-color] disabled:opacity-40" @click="add(picked)">
-          添加到歌单
-        </button>
-        <button v-if="local" :disabled="!picked.length" class="remove text-[--van-danger-color] disabled:opacity-40" @click="remove(shelf, picked)">
-          移除
-        </button>
-      </div>
+      <MotionCollapse :show="editing" bottom>
+        <div class="media-selection-bar">
+          已选 {{ picked.length }}
+          <button @click="select(false)">
+            全选
+          </button>
+          <button @click="select(true)">
+            反选
+          </button>
+          <button :disabled="!picked.length" class="text-[--van-primary-color] disabled:opacity-40" @click="add(picked)">
+            添加到歌单
+          </button>
+          <button v-if="local" :disabled="!picked.length" class="remove text-[--van-danger-color] disabled:opacity-40" @click="remove(shelf, picked)">
+            移除
+          </button>
+        </div>
+      </MotionCollapse>
     </template>
     <ContentState v-else class="flex-1" title="未找到该歌单" hint="歌单可能已被移除或尚未同步。" action="返回音乐收藏" @action="router.replace({ name: 'SongShelf' })" />
     <MSongBar v-if="display.isAppView" />
@@ -316,5 +325,14 @@ function more(song: SongInfo) {
     --van-button-small-font-size: 13px;
     gap: 5px;
   }
+}
+.select-song { display: grid; width: 0; margin-right: -12px; opacity: 0; overflow: hidden; flex: none; }
+.select-song.editing { width: 20px; margin-right: 0; opacity: 1; }
+.song-options { display: flex; flex: none; width: calc(2 * var(--media-control-height)); }
+.song-options:has(> :only-child) { width: var(--media-control-height); }
+.song-options.editing { opacity: 0; overflow: hidden; width: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .select-song { transition: width 200ms var(--motion-ease), margin-right 200ms var(--motion-ease), opacity 160ms; }
+  .song-options { transition: opacity 160ms, width 200ms var(--motion-ease); }
 }
 </style>

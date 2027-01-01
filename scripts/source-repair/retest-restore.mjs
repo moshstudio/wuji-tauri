@@ -1,10 +1,11 @@
-/** pnpm exec tsx --tsconfig scripts/source-repair/tsconfig.runner.json scripts/source-repair/retest-restore.mjs */
-import './lib/register-hooks.mjs';
-import { installDomShim } from './lib/dom-shim.mjs';
-import { testOneContent } from './lib/runner.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { installDomShim } from './lib/dom-shim.mjs';
+import { testOneContent } from './lib/runner.mjs';
+/** pnpm exec tsx --tsconfig scripts/source-repair/tsconfig.runner.json scripts/source-repair/retest-restore.mjs */
+import './lib/register-hooks.mjs';
 
 process.env.SOURCE_REPAIR_TIMEOUT_MS ||= '25000';
 installDomShim();
@@ -39,13 +40,13 @@ for (const j of jobs) {
     },
     { passed: 0, failed: 0, skipped: 0 },
   );
-  const fails = rows.filter((r) => r.status === 'failed');
+  const fails = rows.filter(r => r.status === 'failed');
   console.log(
     JSON.stringify({
       contentId: j.cid,
       name: j.name,
       ...summary,
-      fails: fails.map((f) => `${f.method}: ${f.error}`),
+      fails: fails.map(f => `${f.method}: ${f.error}`),
     }),
   );
 }

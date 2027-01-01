@@ -43,7 +43,7 @@ const count = computed(() => props.playlist?.songCount || (pages.value === 1 ? s
     <div class="min-h-0 flex-1 overflow-y-auto">
       <ContentState v-if="!playlist && failed" title="歌单加载失败" error action="重新加载" @action="$emit('retry')" />
       <MediaSkeleton v-else-if="!playlist" kind="song" label="正在加载歌单" />
-      <main v-else class="playlist">
+      <main v-else class="playlist media-reveal">
         <DetailHeader
           square icon="music-o" :title="playlist.name" :intro="playlist.desc"
           :cover="playlist.picUrl || songs[0]?.picUrl" :headers="playlist.picHeaders || songs[0]?.picHeaders"
@@ -59,9 +59,14 @@ const count = computed(() => props.playlist?.songCount || (pages.value === 1 ? s
               播放全部
             </van-button>
             <van-button
-              size="small" :icon="inShelf ? 'success' : 'star-o'"
+              size="small" class="min-w-[6em]"
               @click="inShelf ? router.push({ name: 'SongShelf' }) : addToShelf(playlist)"
             >
+              <template #icon>
+                <Transition name="media-icon">
+                  <van-icon :key="Number(inShelf)" :name="inShelf ? 'success' : 'star-o'" />
+                </Transition>
+              </template>
               {{ inShelf ? '已收藏' : '收藏' }}
             </van-button>
             <van-button size="small" :disabled="!songs.length" @click="downloadAll(playlist)">

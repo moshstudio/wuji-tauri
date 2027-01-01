@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use strum_macros::{Display, EnumString};
 
@@ -39,6 +39,9 @@ pub struct DownloadTask {
     pub http_validator: Option<String>,
     pub total_chunks: u32,
     pub completed_chunks: HashSet<u32>,
+    // 仅保存合集最终文件的相对文件名。旧任务没有该字段，恢复时重新核对。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub chunk_files: HashMap<u32, PathBuf>,
     pub chunk_progress: std::collections::HashMap<u32, f64>,
     pub created_at: u128,
     pub headers: std::collections::HashMap<String, String>,
@@ -58,6 +61,41 @@ impl DownloadTask {
                 Category::Image => self.id.starts_with("photo_album_"),
             },
         }
+    }
+
+    pub fn is_hls(&self) -> bool {
+        match self.extra.get("videoFormat").map(String::as_str) {
+            Some("hls") => true,
+            Some("http") => false,
+            _ => self.url.to_lowercase().contains(".m3u8"),
+        }
+    }
+
+    pub fn record_output(&mut self, index: u32, path: &std::path::Path) {
+        if let Some(name) = path.file_name() {
+            self.chunk_files.insert(index, PathBuf::from(name));
+        }
+    }
+
+    pub fn verify_outputs(&mut self) {
+        let mut size = 0;
+        self.completed_chunks.retain(|index| {
+            let Some(name) = self.chunk_files.get(index) else {
+                return false;
+            };
+            let Ok(meta) = self.save_path.join(name).symlink_metadata() else {
+                return false;
+            };
+            if !meta.is_file() || meta.len() == 0 {
+                return false;
+            }
+            size += meta.len();
+            true
+        });
+        self.chunk_files
+            .retain(|i, _| self.completed_chunks.contains(i));
+        self.chunk_progress.clear();
+        self.downloaded_size = size;
     }
 
     pub fn new(
@@ -83,6 +121,7 @@ impl DownloadTask {
             http_validator: None,
             total_chunks: 0,
             completed_chunks: HashSet::new(),
+            chunk_files: HashMap::new(),
             chunk_progress: std::collections::HashMap::new(),
             created_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -99,6 +138,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resume_keeps_only_published_nonempty_files() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let mut task = DownloadTask::new(
+            "video_coll_1".into(),
+            String::new(),
+            String::new(),
+            String::new(),
+            root.clone(),
+            Category::Video,
+            Default::default(),
+            Default::default(),
+        );
+        let legacy = serde_json::to_string(&task).unwrap();
+        assert!(!legacy.contains("chunkFiles"));
+        task = serde_json::from_str(&legacy).unwrap();
+        task.completed_chunks.extend([0, 1, 2, 3]);
+        task.record_output(0, &root.join("first.ts"));
+        task.record_output(1, &root.join("missing.mp4"));
+        task.record_output(2, &root.join("empty.mp4"));
+        std::fs::write(root.join("first.ts"), b"data").unwrap();
+        std::fs::write(root.join("empty.mp4"), b"").unwrap();
+        task = serde_json::from_str(&serde_json::to_string(&task).unwrap()).unwrap();
+        task.verify_outputs();
+        assert_eq!(task.completed_chunks, HashSet::from([0]));
+        assert_eq!(task.downloaded_size, 4);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn task_kind_does_not_depend_on_segment_count() {
         let mut task = DownloadTask::new(
             "video_1".to_owned(),
@@ -110,6 +179,12 @@ mod tests {
             Default::default(),
             Default::default(),
         );
+        assert!(task.is_hls());
+        task.extra.insert("videoFormat".into(), "http".into());
+        assert!(!task.is_hls());
+        task.url = "https://media.example/play".into();
+        task.extra.insert("videoFormat".into(), "hls".into());
+        assert!(task.is_hls());
         task.total_chunks = 200;
         assert!(!task.is_collection());
         task.id = "video_coll_1".into();

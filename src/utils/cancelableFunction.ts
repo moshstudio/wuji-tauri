@@ -1,7 +1,7 @@
-type CancellableFunction<T, Args extends any[]> = {
+interface CancellableFunction<T, Args extends any[]> {
   (...args: Args): Promise<T>;
   cancel: () => void;
-};
+}
 
 function createCancellableFunction<T, Args extends any[]>(
   fn: (signal: AbortSignal, ...args: Args) => Promise<T>,

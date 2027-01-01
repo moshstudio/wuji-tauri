@@ -19,10 +19,17 @@ export function playlistPage(playlist: PlaylistInfo, result: PlaylistInfo | null
 
 export function songRows(songs: SongInfo[], search: string) {
   const q = search.trim().toLowerCase();
-  return songs.map((song, i) => ({
-    song,
-    key: mediaKey(song),
-    index: i,
-    artists: song.artists?.map(a => typeof a === 'string' ? a : a.name).join(' / ') || '',
-  })).filter(row => !q || [row.song.name, row.artists, row.song.album?.name].some(text => text?.toLowerCase().includes(q)));
+  // 同一首歌可能重复出现。移除前面的歌曲时，保留其余行的组件和封面。
+  const occurrences = new Map<string, number>();
+  return songs.map((song) => {
+    const key = mediaKey(song);
+    const occurrence = occurrences.get(key) || 0;
+    occurrences.set(key, occurrence + 1);
+    return {
+      song,
+      key,
+      rowKey: `${key}/${occurrence}`,
+      artists: song.artists?.map(a => typeof a === 'string' ? a : a.name).join(' / ') || '',
+    };
+  }).filter(row => !q || [row.song.name, row.artists, row.song.album?.name].some(text => text?.toLowerCase().includes(q)));
 }

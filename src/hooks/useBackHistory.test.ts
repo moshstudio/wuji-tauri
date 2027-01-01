@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { it } from 'node:test'; // eslint-disable-line test/no-import-node-test
+import { it } from 'node:test';
 import { createMemoryHistory, createRouter } from 'vue-router';
-import { useBackHistory } from './useBackHistory';
+import { tabLocation, useBackHistory } from './useBackHistory';
 
 function setup() {
   const paths = {
@@ -16,12 +16,12 @@ function setup() {
     ActivityHistory: '/history',
     Book: '/book',
     BookShelf: '/book/shelf',
-    BookDetail: '/book/:sourceId/:bookId',
-    BookRead: '/book/:sourceId/:bookId/:chapterId',
+    BookDetail: '/book/:sourceId/:bookId(.*)',
+    BookRead: '/book/:sourceId/:bookId/:chapterId(.*)/:isPrev?',
     Comic: '/comic',
     ComicShelf: '/comic/shelf',
-    ComicDetail: '/comic/:sourceId/:comicId',
-    ComicRead: '/comic/:sourceId/:comicId/:chapterId',
+    ComicDetail: '/comic/:sourceId/:comicId(.*)',
+    ComicRead: '/comic/:sourceId/:comicId/:chapterId(.*)',
     Photo: '/photo',
     PhotoShelf: '/photo/shelf',
     PhotoDetail: '/photo/:sourceId/:id',
@@ -141,8 +141,8 @@ for (const chain of [
     const { router, back, current } = setup();
     for (const path of chain) {
       await router.push(path);
-      await router.push('/home');
-      await router.push(path);
+      await router.push(tabLocation(router, '/home'));
+      await router.push(tabLocation(router, path));
     }
     for (const path of chain.slice(0, -1).reverse()) {
       await back();
@@ -173,4 +173,88 @@ it('keeps the previous book page when background narration advances a chapter on
   await router.push('/book/source/1/4');
   await back();
   assert.equal(current(), '/book/source/1');
+});
+
+for (const [root, path] of [
+  ['/book', '/book/source/1/3'],
+  ['/comic', '/comic/source/1/3'],
+  ['/song', '/song/playing/view/playing-view/detail'],
+  ['/video', '/video/source/1'],
+  ['/photo', '/photo/source/1'],
+]) {
+  it(`drops a direct Home origin only after resuming ${root}`, async () => {
+    const { router, back, current } = setup();
+    await router.push('/home');
+    await router.push(path);
+    await back();
+    assert.equal(current(), '/home');
+
+    await router.push(path);
+    await router.push('/home');
+    await router.push(path);
+    await back();
+    assert.equal(current(), root);
+    assert.equal(await back(), false);
+  });
+
+  it(`restores a saved ${root} tab without a live history`, async () => {
+    const { router, back, current } = setup();
+    await router.push('/home');
+    await router.push(tabLocation(router, path));
+    assert.equal(current(), path);
+    await back();
+    assert.equal(current(), root);
+  });
+}
+
+for (const root of ['/book', '/comic']) {
+  it(`keeps the ${root} shelf across chapter changes but treats another work as new`, async () => {
+    const { router, back, current } = setup();
+    await router.push(`${root}/shelf`);
+    await router.push(`${root}/source/1/3`);
+    await router.replace(`${root}/source/1/4`);
+    await router.push('/home');
+    await router.push(`${root}/source/1/5`);
+    await back();
+    assert.equal(current(), `${root}/shelf`);
+    for (const other of ['source/2', 'other/1']) {
+      await router.push(`${root}/source/1/3`);
+      await router.push('/home');
+      await router.push(`${root}/${other}/3`);
+      await back();
+      assert.equal(current(), '/home');
+    }
+  });
+}
+
+it('restores a reader at startup and retains the original parameters on subsequent backs', async () => {
+  const { router, back, current } = setup();
+  const reader = '/book/source/a%2Fb/ch%2F1?layout=scroll#section';
+  await router.push('/home');
+  await router.replace(tabLocation(router, reader));
+  assert.equal(current(), reader);
+  await router.push('/setting');
+  await back();
+  assert.equal(current(), reader);
+  await back();
+  assert.equal(current(), '/book');
+});
+
+it('distinguishes switching tabs from opening a result on a global page', async () => {
+  for (const origin of ['/search?q=abc', '/offline', '/history']) {
+    const { router, back, current } = setup();
+    const reader = '/book/source/1/3';
+    await router.push('/book/shelf');
+    await router.push(reader);
+    await router.push(origin);
+    await router.push(tabLocation(router, reader));
+    await back();
+    assert.equal(current(), '/book/shelf');
+    await router.push(origin);
+    await router.push(reader);
+    await router.push('/home');
+    await router.push(tabLocation(router, reader));
+    await back();
+    assert.equal(current(), origin);
+  }
 });

@@ -3,7 +3,7 @@ import type { OfflineBook } from '@/utils/offlineBooks';
 import { useRouter } from 'vue-router';
 import { useBookChapterStore, useBookShelfStore, useSettingStore } from '@/store';
 import { extractChapterNumber } from '@/utils/bookSourceAccess';
-import { latestReading } from '@/utils/chapterDirectory';
+import { latestReadingRecord } from '@/utils/chapterDirectory';
 import { offlineBooks, resumeChapter } from '@/utils/offlineBooks';
 
 export function useBookResume() {
@@ -18,11 +18,15 @@ export function useBookResume() {
     return books.find(book => book.chapters.some(ch => ch.id === chapterId)) ?? books[0];
   }
 
-  function progress(item: BookItem, cached?: OfflineBook) {
-    const last = latestReading(item, [
+  function readingRecord(item: BookItem) {
+    return latestReadingRecord(item, [
       ...shelf.bookShelf.flatMap(group => group.books),
       ...(settings.showViewHistory ? shelf.bookHistory : []),
     ]);
+  }
+
+  function progress(item: BookItem, cached?: OfflineBook) {
+    const last = readingRecord(item)?.lastReadChapter;
     if (!cached)
       return last;
     const legacy = settings.showViewHistory && settings.recordHistory ? cache.legacyPosition(cached.cacheId) : undefined;
@@ -44,5 +48,5 @@ export function useBookResume() {
     return true;
   }
 
-  return { cachedBook, progress, resumeCached };
+  return { cachedBook, progress, readingRecord, resumeCached };
 }

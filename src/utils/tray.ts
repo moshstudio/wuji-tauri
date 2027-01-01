@@ -13,7 +13,7 @@ async function open() {
   window?.show();
   window?.setFocus();
 }
-export default async function buildTray() {
+export default async function buildTray(prepareExit: () => Promise<void>) {
   const options: TrayIconOptions = {
     tooltip: '无极',
     icon: await Image.fromBytes(await (await fetch(ico)).arrayBuffer()),
@@ -28,10 +28,7 @@ export default async function buildTray() {
           id: 'quit',
           text: '退出',
           action: async () => {
-            const windows = await Window.getAll();
-            windows.forEach((window) => {
-              window.destroy();
-            });
+            await prepareExit();
             await exit(0);
           },
         },

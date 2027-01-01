@@ -13,15 +13,22 @@ interface Status {
 }
 const history = shallowReactive(new Map<string, Partial<Record<Operation, Status>>>());
 
-export function recordSourceResult(id: string, op: Operation, outcome: Result, elapsed?: number) {
-  if (id)
-    history.set(id, { ...history.get(id), [op]: { outcome, at: Date.now(), elapsed } });
+function historyKey(id: string, packId?: string) {
+  return packId ? JSON.stringify([packId, id]) : id;
 }
 
-export function sourceStatus(id: string) {
-  const entries = history.get(id);
-  if (!entries)
-    return [];
+export function forgetSourceCheck(id: string, packId: string) {
+  history.delete(historyKey(id, packId));
+}
+
+export function recordSourceResult(id: string, op: Operation, outcome: Result, elapsed?: number, packId?: string) {
+  const key = historyKey(id, packId);
+  if (id)
+    history.set(key, { ...history.get(key), [op]: { outcome, at: Date.now(), elapsed } });
+}
+
+export function sourceStatus(id: string, packId?: string) {
+  const entries = { ...history.get(id), ...history.get(historyKey(id, packId)) };
   return (Object.keys(entries) as Operation[]).map((key) => {
     const { outcome, at, elapsed } = entries[key]!;
     const time = new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });

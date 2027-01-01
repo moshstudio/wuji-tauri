@@ -319,10 +319,22 @@
           "markdownDescription": "Denies the ping command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`\n- `allow-fetch`",
+          "description": "Enables the shutdown command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-shutdown",
+          "markdownDescription": "Enables the shutdown command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the shutdown command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-shutdown",
+          "markdownDescription": "Denies the shutdown command without any pre-configured scope."
+        },
+        {
+          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`\n- `allow-fetch`\n- `allow-shutdown`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`\n- `allow-fetch`"
+          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`\n- `allow-fetch`\n- `allow-shutdown`"
         }
       ]
     }

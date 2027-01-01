@@ -1,7 +1,5 @@
-import type { HotItem } from '@wuji-tauri/hot-api';
 import { defineStore, storeToRefs } from 'pinia';
 import { showFailToast, showLoadingToast, showSuccessToast } from 'vant';
-import { ref } from 'vue';
 import { clearAccountData } from './accountData';
 import { useBookChapterStore } from './bookChaptersStore';
 import { useBookShelfStore } from './bookShelfStore';
@@ -23,8 +21,6 @@ import { useVideoShelfStore } from './videoShelfStore';
 import { useVideoStore } from './videoStore';
 
 export const useStore = defineStore('store', () => {
-  const hotItems = ref<HotItem[]>([]); // 热搜榜
-
   const kvStorage = createKVStore();
   const bookChapterStore = useBookChapterStore();
   useBookShelfStore();
@@ -90,7 +86,6 @@ export const useStore = defineStore('store', () => {
   };
 
   return {
-    hotItems,
     photoSources,
     songSources,
     bookSources,

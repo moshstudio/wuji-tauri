@@ -5,11 +5,12 @@ import {
   getVideoTypeRetryCandidates,
   shouldFastPathWebviewFallback,
 } from '@/utils/videoMediaType';
+import { isLocalPlayerProxyUrl } from '@/utils/videoPlaybackProxy';
 
-export type RetryAction =
-  | { type: 'switch-media-type'; nextType: PlayableVideoMediaType }
-  | { type: 'webview-fallback'; originalUrl: string }
-  | { type: 'refetch-url' };
+export type RetryAction
+  = | { type: 'switch-media-type'; nextType: PlayableVideoMediaType }
+    | { type: 'webview-fallback'; originalUrl: string }
+    | { type: 'refetch-url' };
 
 export class RetryStrategy {
   private triedTypes = new Map<string, Set<PlayableVideoMediaType>>();
@@ -68,7 +69,8 @@ export class RetryStrategy {
       return { type: 'switch-media-type', nextType };
     }
 
-    if (!this.webviewTriedUrls.has(url)) {
+    // 代理返回的是媒体流或播放列表，无法从中嗅探播放器页面。
+    if (!this.webviewTriedUrls.has(url) && !isLocalPlayerProxyUrl(url)) {
       return { type: 'webview-fallback', originalUrl: url };
     }
 

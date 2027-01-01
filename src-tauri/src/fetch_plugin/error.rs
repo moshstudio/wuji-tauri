@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: MIT
 
 use serde::{Serialize, Serializer};
-use url::Url;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -30,10 +29,6 @@ pub enum Error {
     RequestCanceled,
     #[error(transparent)]
     FsError(#[from] tauri_plugin_fs::Error),
-    #[error("failed to process data url")]
-    DataUrlError,
-    #[error("failed to decode data url into bytes")]
-    DataUrlDecodeError,
     #[error(transparent)]
     Tauri(#[from] tauri::Error),
     #[error(transparent)]

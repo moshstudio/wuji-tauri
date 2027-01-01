@@ -1,7 +1,9 @@
+import type { Message } from '../websocketPlugin';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-// eslint-disable-next-line test/no-import-node-test -- 仓库测试用 node:test，未安装 vitest
 import { describe, it } from 'node:test';
+import { readVoiceStream } from '../tts/voiceStream';
+import TauriWebSocket from '../websocketPlugin';
 import {
   MP3_BITRATE_BPS,
   TICKS_PER_SECOND,
@@ -15,6 +17,7 @@ import {
   parseRfc2616Date,
   resetClockSkew,
 } from './drm.ts';
+import { EdgeTTSClient } from './edge-tts-client.ts';
 import {
   buildSsml,
   compensateOffset,
@@ -63,14 +66,9 @@ function buildBinaryAudioMessage(
     .map(([key, value]) => `${key}:${value}`)
     .join('\r\n')}\r\n`;
   const headerBytes = Buffer.from(headerText, 'utf8');
-  const headerLength = 2 + headerBytes.length;
-  const out = Buffer.alloc(2 + headerBytes.length + 2 + audio.length);
-  out.writeUInt16BE(headerLength, 0);
-  headerBytes.copy(out, 2);
-  out[2 + headerBytes.length] = 0x0D;
-  out[2 + headerBytes.length + 1] = 0x0A;
-  audio.copy(out, headerLength + 2);
-  return out;
+  const prefix = Buffer.alloc(2);
+  prefix.writeUInt16BE(headerBytes.length);
+  return Buffer.concat([prefix, headerBytes, audio]);
 }
 
 function buildTextMessage(path: string, body: string, requestId = 'req1'): string {
@@ -101,6 +99,69 @@ function buildMetadataMessage(
     }),
   );
 }
+
+describe('听书连接时序', () => {
+  const options = { voice: 'zh-CN-XiaoyiNeural', voiceLocale: 'zh-CN' };
+  const end: Message = { type: 'Text', data: buildTextMessage('turn.end', '') };
+  const close: Message = { type: 'Close', data: null };
+  const frame = (id: number): Message => ({ type: 'Binary', data: [...buildBinaryAudioMessage(Buffer.from([id]))] });
+
+  function mockConnection(messages: (id: number) => Message[]) {
+    let connections = 0;
+    return async () => {
+      const id = ++connections;
+      const listeners = new Set<(message: Message) => void>();
+      const socket = new TauriWebSocket(id, listeners);
+      socket.send = async (request) => {
+        if (typeof request !== 'string' || !request.includes('Path:ssml'))
+          return;
+        for (const message of messages(id)) {
+          for (const emit of listeners)
+            emit(message);
+        }
+      };
+      return socket;
+    };
+  }
+
+  it('receives early audio and turn.end across chunks and ignores stale socket closures', async (t) => {
+    t.mock.method(TauriWebSocket, 'connect', mockConnection(id => [frame(id), end, close]));
+    const audio = await readVoiceStream(new EdgeTTSClient(), '文'.repeat(1500), options, 500);
+    assert.ok(audio);
+    assert.deepEqual([...new Uint8Array(await audio.blob.arrayBuffer())], [1, 2]);
+  });
+
+  it('rejects a stream that disconnects before turn.end even if it sent audio', async (t) => {
+    t.mock.method(TauriWebSocket, 'connect', mockConnection(() => [frame(1), close]));
+    const audio = await readVoiceStream(new EdgeTTSClient(), '这一段没有读完', options, 500);
+    assert.equal(audio, undefined);
+  });
+
+  it('rejects partial audio when a subsequent turn has no audio or a frame is corrupt', async (t) => {
+    t.mock.method(TauriWebSocket, 'connect', mockConnection(id => id === 1 ? [frame(1), end] : [end]));
+    assert.equal(await readVoiceStream(new EdgeTTSClient(), '文'.repeat(1500), options, 500), undefined);
+    t.mock.restoreAll();
+    t.mock.method(TauriWebSocket, 'connect', mockConnection(() => [frame(1), { type: 'Binary', data: [0, 5] }, end]));
+    assert.equal(await readVoiceStream(new EdgeTTSClient(), '正文', options, 500), undefined);
+  });
+
+  it('skips XML-escaped punctuation chunks without sending empty requests', async (t) => {
+    const connect = t.mock.method(TauriWebSocket, 'connect', mockConnection(id => [frame(id), end]));
+    await assert.rejects(new EdgeTTSClient().toStream('...&<>', options), /No speakable text/);
+    assert.equal(connect.mock.callCount(), 0);
+    const audio = await readVoiceStream(new EdgeTTSClient(), `${'文'.repeat(1365)}&&&`, options, 500);
+    assert.ok(audio);
+    assert.equal(connect.mock.callCount(), 1);
+  });
+
+  it('does not multiply playback retries on network errors', async (t) => {
+    const connect = t.mock.method(TauriWebSocket, 'connect', async () => {
+      throw new Error('offline');
+    });
+    assert.equal(await readVoiceStream(new EdgeTTSClient(), '正文', options, 500), undefined);
+    assert.equal(connect.mock.callCount(), 1);
+  });
+});
 
 describe('drm', () => {
   it('generates stable Sec-MS-GEC inside a 5-minute window', () => {
@@ -162,6 +223,13 @@ describe('drm', () => {
 });
 
 describe('text sanitization and split', () => {
+  it('prefers sentence endings with closing quotes before commas in Chinese prose', () => {
+    assert.deepEqual(prepareTextChunks('“好！”于是，出发。', 22), ['“好！”', '于是，出发。']);
+    assert.deepEqual(prepareTextChunks('醒来，看天色', 13), ['醒来，', '看天色']);
+    assert.throws(() => prepareTextChunks('中文', 2), /too small/);
+    assert.throws(() => prepareTextChunks('&', 4), /too small/);
+  });
+
   it('strips incompatible control characters and escapes XML', () => {
     const cleaned = removeIncompatibleCharacters('a\u000B b\u0000c\u001F d');
     assert.equal(cleaned, 'a  b c  d');
@@ -248,18 +316,18 @@ describe('CBR 偏移与二进制帧', () => {
     const frame = buildBinaryAudioMessage(audio);
     const parsed = parseBinaryAudioMessage(frame);
     assert.ok(parsed);
+    assert.equal(parsed.headers['X-RequestId'], 'req1');
     assert.equal(parsed.headers.Path, 'audio');
     assert.deepEqual([...parsed.audio], [...audio]);
 
     const headerText = 'X-RequestId:req1\r\nPath:audio\r\n';
     const headerBytes = Buffer.from(headerText, 'utf8');
-    const headerLength = 2 + headerBytes.length;
-    const term = Buffer.alloc(2 + headerBytes.length + 2);
-    term.writeUInt16BE(headerLength, 0);
+    const term = Buffer.alloc(2 + headerBytes.length);
+    term.writeUInt16BE(headerBytes.length, 0);
     headerBytes.copy(term, 2);
-    term[2 + headerBytes.length] = 0x0D;
-    term[2 + headerBytes.length + 1] = 0x0A;
     assert.equal(parseBinaryAudioMessage(term), null);
+    assert.throws(() => parseBinaryAudioMessage(term.subarray(0, -1)), /Truncated/);
+    assert.throws(() => parseBinaryAudioMessage(buildBinaryAudioMessage(Buffer.alloc(0))), /Invalid/);
   });
 });
 

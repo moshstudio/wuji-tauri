@@ -1,23 +1,23 @@
 {
-  "version": "0.2.12",
-  "notes": "更新版本 0.2.12",
-  "pub_date": "2026-12-27T16:22:31+08:00",
+  "version": "0.3.1",
+  "notes": "• 重新设计媒体界面和阅读器，优化书架操作与页面返回。\n• 改进下载管理和云同步，优化热点列表加载。\n• 改进听书断句与中断重试，修复切歌和拖动进度时的歌词同步问题。\n• 支持通过 Windows 系统媒体控件控制音乐播放。\n• 修复BUG",
+  "pub_date": "2026-12-31T22:47:09+08:00",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVReGt3NC8xenVFQ3B6SFhMbTA2V1l3SEwxOE9SdUJvQ3MwZWIwNXhGdXYzZ1VvUmFEWVdoVC9WKzgwWlZVRHlOdk1nQUV1dmcwM3M4R0NERlQyMXV0N3FqakViZTJ0WFE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzU5NzM4CWZpbGU65peg5p6BXzAuMi4xMl94NjQtc2V0dXAuZXhlClJ4Mi9PVDhSekxSRmE1SVBWMnpFN1BueGN1K001NXp3UDBDenc2SWVkdXE5d1haTCtuQXl6cnY2VDE1TFFwYUEwUWg3Yk9JeWxCNThBakUzZzdTckF3PT0K",
-      "url": "https://wuji.moshangwangluo.com/%E6%97%A0%E6%9E%81_0.2.12_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVReGt3NC8xenVFQ2dEZXhhanB3cmpWMnNYaVRLTVM1L3dsMzNlQkhINFEvNjNUM3pPdVBraGd2dWVhWkJpTk03NmRRK0ZVR2VJbTQrT1N3MHo1NjhDaFhIblM3dkdpMEFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzI3OTk3CWZpbGU65peg5p6BXzAuMy4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjMuMQplaTg2T0JkN25LQUFkd3RHb2didXNUZnExbm9WMXNqYnd3MEphY1czWXFndTJJNzJvL3RjTkJ6VVZnZWo0NnM4Q3RWQjZWMlBpUnJFVXRNdU0rcFJDdz09Cg==",
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/%E6%97%A0%E6%9E%81_0.3.1_x64-setup.exe"
     },
     "windows-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVReGt3NC8xenVFQ3B6SFhMbTA2V1l3SEwxOE9SdUJvQ3MwZWIwNXhGdXYzZ1VvUmFEWVdoVC9WKzgwWlZVRHlOdk1nQUV1dmcwM3M4R0NERlQyMXV0N3FqakViZTJ0WFE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzU5NzM4CWZpbGU65peg5p6BXzAuMi4xMl94NjQtc2V0dXAuZXhlClJ4Mi9PVDhSekxSRmE1SVBWMnpFN1BueGN1K001NXp3UDBDenc2SWVkdXE5d1haTCtuQXl6cnY2VDE1TFFwYUEwUWg3Yk9JeWxCNThBakUzZzdTckF3PT0K",
-      "url": "https://wuji.moshangwangluo.com/%E6%97%A0%E6%9E%81_0.2.12_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVReGt3NC8xenVFQ2dEZXhhanB3cmpWMnNYaVRLTVM1L3dsMzNlQkhINFEvNjNUM3pPdVBraGd2dWVhWkJpTk03NmRRK0ZVR2VJbTQrT1N3MHo1NjhDaFhIblM3dkdpMEFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzI3OTk3CWZpbGU65peg5p6BXzAuMy4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjMuMQplaTg2T0JkN25LQUFkd3RHb2didXNUZnExbm9WMXNqYnd3MEphY1czWXFndTJJNzJvL3RjTkJ6VVZnZWo0NnM4Q3RWQjZWMlBpUnJFVXRNdU0rcFJDdz09Cg==",
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/%E6%97%A0%E6%9E%81_0.3.1_x64-setup.exe"
     },
     "windows-i686": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVReGt3NC8xenVFQ3B6SFhMbTA2V1l3SEwxOE9SdUJvQ3MwZWIwNXhGdXYzZ1VvUmFEWVdoVC9WKzgwWlZVRHlOdk1nQUV1dmcwM3M4R0NERlQyMXV0N3FqakViZTJ0WFE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzU5NzM4CWZpbGU65peg5p6BXzAuMi4xMl94NjQtc2V0dXAuZXhlClJ4Mi9PVDhSekxSRmE1SVBWMnpFN1BueGN1K001NXp3UDBDenc2SWVkdXE5d1haTCtuQXl6cnY2VDE1TFFwYUEwUWg3Yk9JeWxCNThBakUzZzdTckF3PT0K",
-      "url": "https://wuji.moshangwangluo.com/%E6%97%A0%E6%9E%81_0.2.12_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVReGt3NC8xenVFQ2dEZXhhanB3cmpWMnNYaVRLTVM1L3dsMzNlQkhINFEvNjNUM3pPdVBraGd2dWVhWkJpTk03NmRRK0ZVR2VJbTQrT1N3MHo1NjhDaFhIblM3dkdpMEFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzI3OTk3CWZpbGU65peg5p6BXzAuMy4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjMuMQplaTg2T0JkN25LQUFkd3RHb2didXNUZnExbm9WMXNqYnd3MEphY1czWXFndTJJNzJvL3RjTkJ6VVZnZWo0NnM4Q3RWQjZWMlBpUnJFVXRNdU0rcFJDdz09Cg==",
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/%E6%97%A0%E6%9E%81_0.3.1_x64-setup.exe"
     },
     "windows-armv7": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVReGt3NC8xenVFQ3B6SFhMbTA2V1l3SEwxOE9SdUJvQ3MwZWIwNXhGdXYzZ1VvUmFEWVdoVC9WKzgwWlZVRHlOdk1nQUV1dmcwM3M4R0NERlQyMXV0N3FqakViZTJ0WFE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzU5NzM4CWZpbGU65peg5p6BXzAuMi4xMl94NjQtc2V0dXAuZXhlClJ4Mi9PVDhSekxSRmE1SVBWMnpFN1BueGN1K001NXp3UDBDenc2SWVkdXE5d1haTCtuQXl6cnY2VDE1TFFwYUEwUWg3Yk9JeWxCNThBakUzZzdTckF3PT0K",
-      "url": "https://wuji.moshangwangluo.com/%E6%97%A0%E6%9E%81_0.2.12_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVReGt3NC8xenVFQ2dEZXhhanB3cmpWMnNYaVRLTVM1L3dsMzNlQkhINFEvNjNUM3pPdVBraGd2dWVhWkJpTk03NmRRK0ZVR2VJbTQrT1N3MHo1NjhDaFhIblM3dkdpMEFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzI3OTk3CWZpbGU65peg5p6BXzAuMy4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjMuMQplaTg2T0JkN25LQUFkd3RHb2didXNUZnExbm9WMXNqYnd3MEphY1czWXFndTJJNzJvL3RjTkJ6VVZnZWo0NnM4Q3RWQjZWMlBpUnJFVXRNdU0rcFJDdz09Cg==",
+      "url": "https://modelscope.cn/models/moshangstudio/wuji-download/resolve/master/releases/0.3.1/%E6%97%A0%E6%9E%81_0.3.1_x64-setup.exe"
     }
   }
 }

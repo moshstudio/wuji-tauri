@@ -1,15 +1,16 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 /**
  * 根据 cn-source-probe.json 的 cmsNew，生成 CMS 扩展并写入 create-candidates.json。
  * 默认 dry-run；--write 写文件；--execute 写文件并 POST。
  */
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
 
-import { extractAccessToken } from './lib/token.mjs';
 import { apiPost } from './lib/api.mjs';
+import { extractAccessToken } from './lib/token.mjs';
 
 const RUN_DATE = process.env.SOURCE_REPAIR_DATE || '2026-11-26';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -80,16 +81,18 @@ return CustomCmsVideoExtension;
 }
 
 async function main() {
-  if (!existsSync(PROBE_PATH)) throw new Error(`缺少 ${PROBE_PATH}`);
+  if (!existsSync(PROBE_PATH))
+    throw new Error(`缺少 ${PROBE_PATH}`);
   const probe = JSON.parse(await readFile(PROBE_PATH, 'utf8'));
   const cmsNew = (probe.cmsNew || probe.cmsOk || []).filter(
-    (x) => x.ok && !skipNames.has(x.name),
+    x => x.ok && !skipNames.has(x.name),
   );
 
   // 同名去重：金鹰资源 优先正式 api.php 路径
   const byName = new Map();
   for (const item of cmsNew) {
-    if (!byName.has(item.name)) byName.set(item.name, item);
+    if (!byName.has(item.name))
+      byName.set(item.name, item);
   }
   const list = [...byName.values()];
 
@@ -112,7 +115,8 @@ async function main() {
     if (writeFiles) {
       await writeFile(abs, code, 'utf8');
       console.log(`  wrote ${item.name} -> ${fixedFile}`);
-    } else {
+    }
+    else {
       console.log(`  dry-run ${item.name} ${item.baseUrl}`);
     }
     candidates.push({
@@ -128,10 +132,12 @@ async function main() {
   await writeFile(CANDIDATES_PATH, `${JSON.stringify({ candidates }, null, 2)}\n`, 'utf8');
   console.log(`candidates: ${CANDIDATES_PATH}`);
 
-  if (!execute) return;
+  if (!execute)
+    return;
 
   const token = await extractAccessToken();
-  if (!token) throw new Error('无 accessToken');
+  if (!token)
+    throw new Error('无 accessToken');
 
   const log = { startedAt: new Date().toISOString(), execute: true, entries: [] };
   for (const item of candidates) {
@@ -148,7 +154,8 @@ async function main() {
       entry.status = 'ok';
       entry.newContentId = created?._id || created?.id;
       console.log(`  OK ${item.contentName} -> ${entry.newContentId}`);
-    } catch (err) {
+    }
+    catch (err) {
       entry.status = 'error';
       entry.error = err instanceof Error ? err.message : String(err);
       console.error(`  FAIL ${item.contentName}: ${entry.error}`);

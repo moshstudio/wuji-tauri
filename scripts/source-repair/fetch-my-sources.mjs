@@ -1,11 +1,12 @@
-import { mkdir, writeFile, readFile, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
-import { extractAccessToken } from './lib/token.mjs';
 import { apiGet } from './lib/api.mjs';
+import { extractAccessToken } from './lib/token.mjs';
 
 const EXPECTED_EMAIL = '1443842761@qq.com';
 const RUN_DATE = process.env.SOURCE_REPAIR_DATE || '2026-11-26';
@@ -65,9 +66,9 @@ async function main() {
   const token = await extractAccessToken();
   if (!token) {
     console.error(
-      '[source-repair] 无法获取 accessToken。\n' +
-        '  请设置环境变量 WUJI_ACCESS_TOKEN，或重新打开无极客户端登录后再试。\n' +
-        '  也可将 token 写入 tmp/source-repair/.token-cache（单行，勿提交 git）。',
+      '[source-repair] 无法获取 accessToken。\n'
+      + '  请设置环境变量 WUJI_ACCESS_TOKEN，或重新打开无极客户端登录后再试。\n'
+      + '  也可将 token 写入 tmp/source-repair/.token-cache（单行，勿提交 git）。',
     );
     process.exit(1);
   }
@@ -77,7 +78,7 @@ async function main() {
   console.error('[source-repair] 账号校验通过，拉取 source/my …');
   const sources = await apiGet('source/my', token);
   if (!Array.isArray(sources)) {
-    throw new Error('source/my 返回非数组');
+    throw new TypeError('source/my 返回非数组');
   }
 
   await mkdir(ORIGINAL_DIR, { recursive: true });
@@ -127,7 +128,8 @@ async function main() {
           console.error(
             `[source-repair] 跳过已存在 ${sourceName}/${meta.name}`,
           );
-        } else {
+        }
+        else {
           full = await apiGet(`source-content/${contentId}`, token);
           const code = full.code ?? '';
           await writeFile(outFile, code, 'utf8');
@@ -138,7 +140,8 @@ async function main() {
           file: `original/${sourceId}/${contentId}.js`,
         });
         contentTotal++;
-      } catch (err) {
+      }
+      catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         manifest.errors.push({
           sourceId,
@@ -160,10 +163,10 @@ async function main() {
   await writeFile(MANIFEST_PATH, JSON.stringify(manifest, null, 2), 'utf8');
 
   console.log(
-    `源包: ${manifest.sourceCount}，子源(content): ${manifest.contentCount}` +
-      (manifest.errors.length
+    `源包: ${manifest.sourceCount}，子源(content): ${manifest.contentCount}${
+      manifest.errors.length
         ? `，失败: ${manifest.errors.length}`
-        : ''),
+        : ''}`,
   );
   console.log(`manifest: ${MANIFEST_PATH}`);
 }
@@ -178,10 +181,12 @@ main().catch(async (err) => {
         console.error(
           '[source-repair] 已删除过期的 tmp/source-repair/.token-cache；请重新打开客户端登录，或设置 WUJI_ACCESS_TOKEN。',
         );
-      } catch {
+      }
+      catch {
         /* ignore */
       }
-    } else {
+    }
+    else {
       console.error(
         '[source-repair] 请重新打开无极客户端登录，或设置环境变量 WUJI_ACCESS_TOKEN。',
       );

@@ -35,27 +35,30 @@ function confirm() {
 </script>
 
 <template>
-  <aside v-if="trial" class="replacement" :class="{ lifted: display.showTabBar }" aria-label="更新书架来源" aria-live="polite" @click.stop>
-    <strong class="block font-semibold">将《{{ trial.original.title }}》的来源改为「{{ source || trial.item.sourceId }}」？</strong>
-    <p v-if="trial.uncertain" class="warning">
-      未精确匹配原进度，请核对当前章节。
-    </p>
-    <p class="mt-1 text-[13px] text-[--van-text-color-2]">
-      {{ merge ? '该来源已收藏，合并后保留各分组' : '保留原分组和离线缓存' }}，进度以「{{ chapter?.title }}」为准。
-    </p>
-    <div class="mt-2 flex justify-end gap-3">
-      <button class="media-action" @click="readTemporarily">
-        仅本次阅读
-      </button>
-      <van-button size="small" type="primary" @click="confirm">
-        {{ merge ? '合并收藏' : '替换书源' }}
-      </van-button>
-    </div>
-  </aside>
+  <Transition name="media-float">
+    <aside v-if="trial" class="replacement" :class="{ lifted: display.showTabBar }" aria-label="更新书架来源" aria-live="polite" @click.stop>
+      <strong class="block font-semibold">将《{{ trial.original.title }}》的来源改为「{{ source || trial.item.sourceId }}」？</strong>
+      <p v-if="trial.uncertain" class="warning">
+        未精确匹配原进度，请核对当前章节。
+      </p>
+      <p class="mt-1 text-[13px] text-[--van-text-color-2]">
+        {{ merge ? '该来源已收藏，合并后保留各分组' : '保留原分组和离线缓存' }}，进度以「{{ chapter?.title }}」为准。
+      </p>
+      <div class="mt-2 flex justify-end gap-3">
+        <button class="media-action" @click="readTemporarily">
+          仅本次阅读
+        </button>
+        <van-button size="small" type="primary" @click="confirm">
+          {{ merge ? '合并收藏' : '替换书源' }}
+        </van-button>
+      </div>
+    </aside>
+  </Transition>
 </template>
 
 <style scoped>
 .replacement {
+  --float-offset: 12px;
   position: fixed;
   z-index: 4;
   inset-inline: 12px;
@@ -77,4 +80,7 @@ function confirm() {
 }
 .warning { margin-top: 4px; color: var(--van-danger-color); }
 .lifted { bottom: min(42dvh, 194px); }
+@media (prefers-reduced-motion: no-preference) {
+  .replacement:not(.media-float-enter-active, .media-float-leave-active) { transition: bottom 200ms var(--motion-ease); }
+}
 </style>

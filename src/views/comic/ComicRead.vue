@@ -6,27 +6,31 @@ import type {
 } from '@wuji-tauri/source-extension';
 import type { ComicSource } from '@/types';
 import { onMountedOrActivated } from '@vant/use';
+import { useDocumentVisibility, useEventListener } from '@vueuse/core';
 import { storeToRefs } from 'pinia';
 import { keepScreenOn } from 'tauri-plugin-keep-screen-on-api';
 import { showToast } from 'vant';
 import { computed, onDeactivated, onUnmounted, ref, toRaw, useTemplateRef, watch } from 'vue';
 import ComicSourcePicker from '@/components/dialog/ComicSourcePicker.vue';
 import ChapterDownloadSheet from '@/components/download/ChapterDownloadSheet.vue';
-import PlatformSwitch from '@/components/platform/PlatformSwitch.vue';
+import ComicReader from '@/components/reader/ComicReader.vue';
 import ReaderFeedback from '@/components/reader/ReaderFeedback.vue';
 import SourceReplacement from '@/components/reader/SourceReplacement.vue';
+import { useForegroundChapter } from '@/hooks/useForegroundChapter';
 import { pendingSourceSwitch, previewItem } from '@/hooks/useShelfSourceSwitch';
-import AppComicRead from '@/layouts/app/comic/ComicRead.vue';
-import DesktopComicRead from '@/layouts/desktop/comic/ComicRead.vue';
 import { router } from '@/router';
 import {
   useComicShelfStore,
   useComicStore,
   useDisplayStore,
+  useSettingStore,
   useStore,
   useSubscribeSourceStore,
 } from '@/store';
+import { useCloudSyncScheduler } from '@/store/cloudSyncScheduler';
 import { retryOnFalse } from '@/utils';
+import { latestReadingRecord } from '@/utils/chapterDirectory';
+import { comicPage } from '@/utils/comicPage';
 import { ensureSource } from '@/utils/sourceAccess';
 
 const { chapterId, comicId, sourceId } = defineProps<{
@@ -39,6 +43,12 @@ const store = useStore();
 const displayStore = useDisplayStore();
 const comicStore = useComicStore();
 const shelfStore = useComicShelfStore();
+const settings = useSettingStore();
+const sync = useCloudSyncScheduler();
+const visibility = useDocumentVisibility();
+const restoring = ref(router.options.history.state.restoreTab === true);
+let displayedAt = 0;
+let passive = false;
 const showChapterDownload = ref(false);
 const loadingMessage = ref('');
 const chapterFailed = ref(false);
@@ -59,14 +69,24 @@ function openPicker() {
   picker.value?.open(comic.value, readingChapter.value);
 }
 
-function imageLoaded(content: ComicContent) {
-  if (imageReady.value || readingContent.value !== content || !comic.value || !readingChapter.value)
+function imageLoaded(content: ComicContent, page: number) {
+  if (readingContent.value !== content || !comic.value || !readingChapter.value)
     return;
+  const first = !imageReady.value;
   imageReady.value = true;
+  if (!first && page === readingChapter.value.readingPage)
+    return;
+  if (passive && page === readingChapter.value.readingPage)
+    return;
+  passive = false;
+  readingChapter.value = { ...readingChapter.value, readingPage: page };
   if (pendingSourceSwitch('comic', comic.value))
     shelfStore.updateComicHistoryInfo(comic.value, readingChapter.value);
   else
     shelfStore.updateComicReadInfo(comic.value, readingChapter.value);
+  displayedAt = Date.now();
+  if (first)
+    void sync.flushNow();
 }
 
 let generation = 0;
@@ -122,6 +142,7 @@ async function loadChapter(reload = false) {
   loadingMessage.value = '正在打开漫画';
   chapterFailed.value = false;
   imageReady.value = false;
+  passive = restoring.value;
   readingContent.value = undefined;
   try {
     if ((reload || !comic.value || !comicSource.value) && !(await loadData(ticket)))
@@ -153,6 +174,12 @@ async function loadChapter(reload = false) {
       return;
     if (!content?.photos?.length)
       throw new Error('本话内容为空');
+    const saved = latestReadingRecord(item, [
+      ...comicShelf.value.flatMap(s => s.comics),
+      ...(settings.showViewHistory ? shelfStore.comicHistory : []),
+    ])?.lastReadChapter;
+    const page = saved?.id === chapter.id ? saved.readingPage : undefined;
+    readingChapter.value = { ...chapter, readingPage: comicPage(page, content.photos.length) };
     readingContent.value = content;
   }
   catch {
@@ -160,8 +187,10 @@ async function loadChapter(reload = false) {
       chapterFailed.value = true;
   }
   finally {
-    if (current())
+    if (current()) {
       loadingMessage.value = '';
+      restoring.value = false;
+    }
   }
 }
 
@@ -281,9 +310,58 @@ function onDownload() {
 
 watch(
   [() => chapterId, () => comicId, () => sourceId],
-  () => loadChapter(true),
+  () => {
+    if (passive && comic.value?.id === comicId && comic.value.sourceId === sourceId
+      && readingChapter.value?.id === chapterId && readingContent.value) {
+      return;
+    }
+    return loadChapter(true);
+  },
   { immediate: true },
 );
+
+const cancelResume = useForegroundChapter<ComicContent>({
+  visible: () => !restoring.value && visibility.value === 'visible',
+  reader() {
+    if (router.currentRoute.value.name !== 'ComicRead' || !comic.value || !comicSource.value
+      || loadingMessage.value || chapterFailed.value || pendingSourceSwitch('comic', comic.value)) {
+      return;
+    }
+    return JSON.stringify([sourceId, comicId, generation]);
+  },
+  chapterId: () => readingChapter.value?.id,
+  displayedAt: () => displayedAt,
+  position: () => comic.value && latestReadingRecord(comic.value, [
+    ...comicShelf.value.flatMap(s => s.comics),
+    ...(settings.showViewHistory ? shelfStore.comicHistory : []),
+  ]),
+  refresh: () => sync.refreshProgress('comic'),
+  async load(saved) {
+    if (!comicSource.value || !comic.value)
+      return;
+    const chapter = chapterList.value.find(c => c.id === saved.id) ?? saved;
+    const content = await store.comicRead(comicSource.value, comic.value, chapter);
+    return content?.photos?.length ? content : undefined;
+  },
+  display(saved, content, time) {
+    generation++;
+    displayedAt = time;
+    passive = true;
+    imageReady.value = false;
+    readingChapter.value = {
+      ...(chapterList.value.find(c => c.id === saved.id) ?? saved),
+      readingPage: comicPage(saved.readingPage, content.photos.length),
+    };
+    readingContent.value = content;
+    void router.replace({
+      name: 'ComicRead',
+      params: { sourceId, comicId, chapterId: saved.id },
+      query: router.currentRoute.value.query,
+    });
+  },
+});
+useEventListener(document, ['pointerdown', 'keydown', 'wheel'], cancelResume);
+onDeactivated(cancelResume);
 
 watch(
   comic,
@@ -312,7 +390,7 @@ onDeactivated(() => {
 </script>
 
 <template>
-  <PlatformSwitch class="relative">
+  <div class="relative min-h-0 min-w-0 h-full w-full overflow-hidden">
     <ChapterDownloadSheet
       v-if="comic && comicSource"
       v-model:show="showChapterDownload"
@@ -321,44 +399,23 @@ onDeactivated(() => {
       :source-id="comicSource.item.id"
       :current="readingChapter?.id"
     />
-    <template #app>
-      <AppComicRead
-        :comic="comic"
-        :comic-source="comicSource"
-        :chapter-list="chapterList"
-        :chapter="readingChapter"
-        :chapter-content="readingContent"
-        :in-shelf="comicInShelf"
-        :add-to-shelf="addToShelf"
-        :show-setting="() => (showSettingDialog = true)"
-        :show-switch-source="openPicker"
-        :on-image-loaded="imageLoaded"
-        :to-chapter="toChapter"
-        :prev-chapter="prevChapter"
-        :next-chapter="nextChapter"
-        :refresh-chapter="resfreshChapter"
-        :on-download="onDownload"
-      />
-    </template>
-    <template #desktop>
-      <DesktopComicRead
-        :comic="comic"
-        :comic-source="comicSource"
-        :chapter-list="chapterList"
-        :chapter="readingChapter"
-        :chapter-content="readingContent"
-        :in-shelf="comicInShelf"
-        :add-to-shelf="addToShelf"
-        :show-setting="() => (showSettingDialog = true)"
-        :show-switch-source="openPicker"
-        :on-image-loaded="imageLoaded"
-        :to-chapter="toChapter"
-        :prev-chapter="prevChapter"
-        :next-chapter="nextChapter"
-        :refresh-chapter="resfreshChapter"
-        :on-download="onDownload"
-      />
-    </template>
+    <ComicReader
+      :comic="comic"
+      :comic-source="comicSource"
+      :chapter-list="chapterList"
+      :chapter="readingChapter"
+      :chapter-content="readingContent"
+      :in-shelf="comicInShelf"
+      :add-to-shelf="addToShelf"
+      :show-setting="() => (showSettingDialog = true)"
+      :show-switch-source="openPicker"
+      :on-image-loaded="imageLoaded"
+      :to-chapter="toChapter"
+      :prev-chapter="prevChapter"
+      :next-chapter="nextChapter"
+      :refresh-chapter="resfreshChapter"
+      :on-download="onDownload"
+    />
     <ReaderFeedback
       :pending="loadingMessage" :failed="chapterFailed" :has-content="!!readingContent?.photos?.length"
       :can-switch="!!comic" @retry="resfreshChapter" @switch="openPicker"
@@ -392,7 +449,7 @@ onDeactivated(() => {
       title="选择书架"
       teleport="body"
     />
-  </PlatformSwitch>
+  </div>
 </template>
 
 <style scoped lang="less"></style>

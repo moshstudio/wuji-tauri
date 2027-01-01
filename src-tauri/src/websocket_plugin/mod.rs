@@ -70,8 +70,8 @@ pub(crate) struct ConnectionConfig {
     pub read_buffer_size: Option<usize>,
     pub write_buffer_size: Option<usize>,
     pub max_write_buffer_size: Option<usize>,
-    pub max_message_size: Option<Max>,
-    pub max_frame_size: Option<Max>,
+    max_message_size: Option<Max>,
+    max_frame_size: Option<Max>,
     #[serde(default)]
     pub accept_unmasked_frames: bool,
     pub headers: Option<Vec<(String, String)>>,
@@ -134,10 +134,9 @@ enum WebSocketMessage {
 async fn connect<R: Runtime>(
     window: Window<R>,
     url: String,
-    on_message: Channel<serde_json::Value>,
+    on_message: Channel<WebSocketMessage>,
     config: Option<ConnectionConfig>,
 ) -> Result<Id> {
-    dbg!(&url);
     let id = rand::random();
     let mut request = url.into_client_request()?;
     let request_clone = request.clone();
@@ -148,10 +147,13 @@ async fn connect<R: Runtime>(
             let header_value = HeaderValue::from_str(v.as_str())?;
             request.headers_mut().insert(header_name, header_value);
         }
-        request_clone.headers().get("sec-websocket-protocol").map(|sp| {
-            let headers = request.headers_mut();
-            headers.append("sec-websocket-protocol", sp.clone());
-        });
+        request_clone
+            .headers()
+            .get("sec-websocket-protocol")
+            .map(|sp| {
+                let headers = request.headers_mut();
+                headers.append("sec-websocket-protocol", sp.clone());
+            });
     }
 
     let tls_connector = match window.try_state::<TlsConnector>() {
@@ -162,49 +164,35 @@ async fn connect<R: Runtime>(
     let (ws_stream, _) =
         connect_async_tls_with_config(request, config.map(Into::into), false, tls_connector)
             .await?;
+    // 前端拿到 id 后会立即发送配置，返回前必须已能找到写端。
+    let (write, mut read) = ws_stream.split();
+    let manager = window.state::<ConnectionManager>();
+    manager.0.lock().await.insert(id, write);
     tauri::async_runtime::spawn(async move {
-        let (write, read) = ws_stream.split();
-        let manager = window.state::<ConnectionManager>();
-        manager.0.lock().await.insert(id, write);
-        read.for_each(move |message| {
-            let window_ = window.clone();
-            let on_message_ = on_message.clone();
-            async move {
-                if let Ok(Message::Close(_)) = message {
-                    let manager = window_.state::<ConnectionManager>();
-                    manager.0.lock().await.remove(&id);
+        let mut close = None;
+        while let Some(Ok(message)) = read.next().await {
+            let response = match message {
+                Message::Text(t) => WebSocketMessage::Text(t.to_string()),
+                Message::Binary(t) => WebSocketMessage::Binary(t.to_vec()),
+                Message::Ping(t) => WebSocketMessage::Ping(t.to_vec()),
+                Message::Pong(t) => WebSocketMessage::Pong(t.to_vec()),
+                Message::Close(frame) => {
+                    close = frame.map(|v| CloseFrame {
+                        code: v.code.into(),
+                        reason: v.reason.to_string(),
+                    });
+                    break;
                 }
-                // dbg!(&message);
-                // dbg!(matches!(message, Ok(Message::Binary(_))));
-
-                let response = match message {
-                    Ok(Message::Text(t)) => {
-                        serde_json::to_value(WebSocketMessage::Text(t.to_string())).unwrap()
-                    }
-                    Ok(Message::Binary(t)) => {
-                        serde_json::to_value(WebSocketMessage::Binary(t.to_vec())).unwrap()
-                    }
-                    Ok(Message::Ping(t)) => {
-                        serde_json::to_value(WebSocketMessage::Ping(t.to_vec())).unwrap()
-                    }
-                    Ok(Message::Pong(t)) => {
-                        serde_json::to_value(WebSocketMessage::Pong(t.to_vec())).unwrap()
-                    }
-                    Ok(Message::Close(t)) => {
-                        serde_json::to_value(WebSocketMessage::Close(t.map(|v| CloseFrame {
-                            code: v.code.into(),
-                            reason: v.reason.to_string(),
-                        })))
-                        .unwrap()
-                    }
-                    Ok(Message::Frame(_)) => serde_json::Value::Null, // This value can't be recieved.
-                    Err(e) => serde_json::to_value(Error::from(e)).unwrap(),
-                };
-
-                let _ = on_message_.send(response);
+                Message::Frame(_) => continue,
+            };
+            if on_message.send(response).is_err() {
+                break;
             }
-        })
-        .await;
+        }
+        // 异常断流和 EOF 也要释放写端并通知前端，避免一直等到合成超时。
+        let manager = window.state::<ConnectionManager>();
+        manager.0.lock().await.remove(&id);
+        let _ = on_message.send(WebSocketMessage::Close(close));
     });
 
     Ok(id)
@@ -245,8 +233,6 @@ pub struct Builder {
 }
 
 impl Builder {
-
-
     pub fn build<R: Runtime>(self) -> TauriPlugin<R> {
         PluginBuilder::new("websocket-plugin")
             .invoke_handler(tauri::generate_handler![connect, send])

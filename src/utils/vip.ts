@@ -1,4 +1,5 @@
 import { showDialog } from 'vant';
+import { videoOverlayTarget } from '@/composables/useVideoOverlayTarget';
 import { router } from '@/router';
 
 /**
@@ -12,6 +13,7 @@ export async function showVipDialog(
 ) {
   try {
     const action = await showDialog({
+      teleport: videoOverlayTarget(),
       title,
       message,
       showCancelButton: true,

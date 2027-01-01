@@ -3,12 +3,15 @@ import { useStorage, useStorageAsync } from '@vueuse/core';
 import { defineStore } from 'pinia';
 import { onMounted, watch } from 'vue';
 import { checkAutostartEnabled, setAutostartEnabled } from '@/utils/autostart';
+import { gestureDefaults } from '@/utils/videoGestures';
 
 export const useSettingStore = defineStore('setting', () => {
   // 音乐自动切换源
   const songAutoSwitchSource = useStorageAsync('songAutoSwitchSource', true);
+  const songSessionLyrics = useStorage('songSessionLyrics', true);
   const songSkipTrials = useStorage('songSkipTrials', true);
   const songRememberSource = useStorage('songRememberSource', true);
+  const videoGestures = useStorage('videoGestures', { ...gestureDefaults }, undefined, { mergeDefaults: true });
 
   // 显示历史记录
   const showViewHistory = useStorageAsync('showViewHistory', true);
@@ -73,8 +76,10 @@ export const useSettingStore = defineStore('setting', () => {
 
   return {
     songAutoSwitchSource,
+    songSessionLyrics,
     songSkipTrials,
     songRememberSource,
+    videoGestures,
     showViewHistory,
     recordHistory,
     startupPage,

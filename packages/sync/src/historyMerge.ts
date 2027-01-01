@@ -5,25 +5,33 @@ import { SyncTypes } from './types';
 export type HistorySyncType
   = | SyncTypes.BookHistory
     | SyncTypes.ComicHistory
-    | SyncTypes.VideoHistory;
+    | SyncTypes.VideoHistory
+    | SyncTypes.SongHistory
+    | SyncTypes.SongProgress
+    | SyncTypes.SongQueue;
 
 const LIMITS: Record<HistorySyncType, number> = {
   [SyncTypes.BookHistory]: 50,
   [SyncTypes.ComicHistory]: 10,
   [SyncTypes.VideoHistory]: 10,
+  [SyncTypes.SongHistory]: 50,
+  [SyncTypes.SongProgress]: 1,
+  [SyncTypes.SongQueue]: 1,
 };
 
 export function isHistorySyncType(type: SyncTypes): type is HistorySyncType {
-  return type === SyncTypes.BookHistory
-    || type === SyncTypes.ComicHistory
-    || type === SyncTypes.VideoHistory;
+  return Object.prototype.hasOwnProperty.call(LIMITS, type);
 }
 
 export function historyLimit(type: HistorySyncType): number {
   return LIMITS[type];
 }
 
-export function historyMediaKey(type: HistorySyncType): 'book' | 'comic' | 'video' {
+export function historyMediaKey(type: HistorySyncType): 'book' | 'comic' | 'video' | 'song' | 'session' {
+  if (type === SyncTypes.SongHistory)
+    return 'song';
+  if (type === SyncTypes.SongProgress || type === SyncTypes.SongQueue)
+    return 'session';
   if (type === SyncTypes.BookHistory)
     return 'book';
   if (type === SyncTypes.ComicHistory)
@@ -64,14 +72,50 @@ function videoWatchPosition(item: any): number | undefined {
     : undefined;
 }
 
+// 音乐接续仅传歌曲标识和展示信息。播放链接、请求头、歌词及本地缓存不跨设备。
+export function slimSong(song: any) {
+  const result = pick(song, ['id', 'sourceId', 'name', 'cid', 'duration', 'picUrl']);
+  if (typeof result.picUrl !== 'string' || !/^https?:\/\//i.test(result.picUrl))
+    delete result.picUrl;
+  if (Array.isArray(song?.artists))
+    result.artists = song.artists.map((artist: any) => typeof artist === 'string' ? artist : pick(artist, ['id', 'name']));
+  if (song?.album)
+    result.album = pick(song.album, ['id', 'name']);
+  return result;
+}
+
+export function validSongRecord(type: SyncTypes, row: any) {
+  const validSong = (song: any) => typeof song?.id === 'string' && !!song.id
+    && typeof song.sourceId === 'string' && !!song.sourceId;
+  if (!Number.isFinite(row?.lastReadTime))
+    return false;
+  if (type === SyncTypes.SongHistory)
+    return validSong(row.song);
+  const session = row.session;
+  if (session?.id !== 'current' || typeof session.queueId !== 'string' || !session.queueId)
+    return false;
+  if (type === SyncTypes.SongProgress)
+    return validSong(session.song) && Number.isFinite(session.position) && session.position >= 0;
+  return type === SyncTypes.SongQueue && Array.isArray(session.songs) && session.songs.length > 0 && session.songs.every(validSong);
+}
+
 /** 上传用精简载荷：去掉章节目录、正文和视频资源列表 */
 export function slimHistoryPayload(type: HistorySyncType, item: any) {
   const lastReadTime = Number(item?.lastReadTime || 0);
+  if (type === SyncTypes.SongHistory)
+    return { lastReadTime, song: slimSong(item.song) };
+  if (type === SyncTypes.SongProgress || type === SyncTypes.SongQueue) {
+    const { id, queueId, song, position, songs } = item.session;
+    const session = type === SyncTypes.SongQueue
+      ? { id, queueId, songs: songs.map(slimSong) }
+      : { id, queueId, song: slimSong(song), position };
+    return { lastReadTime, session };
+  }
   if (type === SyncTypes.BookHistory) {
     return {
       book: pick(item?.book, ['id', 'title', 'cover', 'author', 'sourceId', 'url']),
       lastReadChapter: item?.lastReadChapter
-        ? pick(item.lastReadChapter, ['id', 'title', 'url', 'readingPage', 'readingParagraph'])
+        ? pick(item.lastReadChapter, ['id', 'title', 'url', 'readingPage', 'readingParagraph', 'readingOffset'])
         : undefined,
       lastReadTime,
     };
@@ -115,6 +159,8 @@ function applyVideoPosition(video: any, position: number | undefined) {
 }
 
 function mergeHistoryRecord(type: HistorySyncType, local: any, incoming: any) {
+  if (type === SyncTypes.SongProgress || type === SyncTypes.SongQueue || type === SyncTypes.SongHistory)
+    return incoming;
   const key = historyMediaKey(type);
   const localMedia = local?.[key] || {};
   const incomingMedia = incoming?.[key] || {};
@@ -197,6 +243,10 @@ function applyHistoryMutation(
     if (!force && !incomingWinsPull(clock, recordClock(list[idx])))
       return list;
     return list.filter((_, index) => index !== idx);
+  }
+  if ((type === SyncTypes.SongProgress || type === SyncTypes.SongQueue || type === SyncTypes.SongHistory)
+    && (!validSongRecord(type, payload) || historyEntityId(type, payload) !== id)) {
+    throw new Error('音乐同步数据异常');
   }
   const incoming = {
     ...(payload || {}),

@@ -1,14 +1,71 @@
 import type { CachedChapter } from './offlineBooks';
 import type { BatchState } from './sourceBatch';
 import assert from 'node:assert/strict';
-import { it } from 'node:test'; // eslint-disable-line test/no-import-node-test
+import { it } from 'node:test';
 import { SourceType } from '@wuji-tauri/source-extension/enums';
+import { createHotTopics } from '@/store/hotTopicsStore';
 import { filterMedia, mediaRows, rankRecommendations, rememberMedia, selectedMedia } from './discovery';
 import { offlineBooks, restoreReadingPosition, resumeChapter } from './offlineBooks';
 import { comicCandidates, findReaderItem, loadComicCatalog, matchComicChapter, readerSearchTitle, refreshComicCatalog } from './readerSources';
-import { checkResults, isFailure, runSourceBatch } from './sourceBatch';
-import { recordSourceResult, sourceStatus } from './sourceHealth';
+import { checkResults, failedCheckSources, isFailure, runSourceBatch } from './sourceBatch';
+import { checkEntries, checkFailure, checkOutcome, sameCheckSource } from './sourceCheck';
+import { forgetSourceCheck, recordSourceResult, sourceStatus } from './sourceHealth';
 import { LIST_REQUEST_CONCURRENCY, searchOutcome } from './sourceListRequest';
+
+function hotBoard(title: string) {
+  const url = 'https://example.org/story';
+  return {
+    data: [{ id: 1, title, author: '', timestamp: 0, hot: 0, url, mobileUrl: url }],
+    updateTime: '2026-12-29T01:00:00Z',
+  };
+}
+
+it('loads only the selected hot source and isolates late responses and repeated loads', async () => {
+  const calls: string[] = [];
+  let finish!: () => void;
+  const slow = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const hot = createHotTopics(async (id) => {
+    calls.push(id);
+    if (id === 'zhihu')
+      await slow;
+    return hotBoard(id);
+  });
+  const first = hot.load();
+  await hot.load();
+  hot.active.value = 'juejin';
+  await hot.load();
+  finish();
+  await first;
+  assert.equal(hot.current.value?.items[0].title, 'juejin');
+  hot.active.value = 'zhihu';
+  await hot.load();
+  assert.equal(hot.current.value?.items[0].title, 'zhihu');
+  assert.deepEqual(calls, ['zhihu', 'juejin']);
+});
+
+it('retains the previous hot list on a failed or empty refresh and can retry', async () => {
+  let attempt = 0;
+  const hot = createHotTopics(async (_, refresh) => {
+    if (!refresh)
+      return hotBoard('old');
+    if (++attempt === 1)
+      throw new Error('offline');
+    if (attempt === 2)
+      return { data: [], updateTime: '' };
+    return hotBoard('new');
+  });
+  await hot.load();
+  for (let i = 0; i < 2; i++) {
+    await hot.load(true);
+    assert.equal(hot.current.value?.failed, true);
+    assert.equal(hot.current.value?.items[0].title, 'old');
+  }
+  await hot.load(true);
+  assert.equal(hot.current.value?.failed, false);
+  assert.equal(hot.current.value?.items[0].title, 'new');
+});
 
 const source = { id: 'books', type: SourceType.Book, name: '远山', url: '' };
 const old = { id: 'old', sourceId: source.id, title: '旧书', tags: ['悬疑'], author: '小林' };
@@ -163,6 +220,112 @@ it('filters checks by source name, separates stopped jobs and keeps the default 
   assert.deepEqual(rows.stopped, [jobs[1]]);
   assert.deepEqual(rows.empty, [jobs[4]]);
   assert.deepEqual(checkResults(input, '', false).all, jobs);
+});
+
+it('targets only visible failed sources and counts shared song and playlist switches once', () => {
+  const music = { name: '音乐' };
+  const book = { name: '书籍' };
+  const jobs = [
+    { state: 'timeout', source: music },
+    { state: 'unavailable', source: music },
+    { state: 'unavailable', source: book },
+    { state: 'stopped', source: { name: '音乐 A' } },
+    { state: 'empty', source: { name: '音乐 B' } },
+    { state: 'matches', source: { name: '音乐 C' }, elapsed: 4000 },
+  ] satisfies { state: BatchState; source: { name: string }; elapsed?: number }[];
+  const results = checkResults(jobs, '音乐', false);
+  assert.deepEqual([...failedCheckSources(jobs)], [music, book]);
+  assert.deepEqual([...failedCheckSources(results.all)], [music]);
+  assert.equal(failedCheckSources(results.slow).size, 0);
+});
+
+it('keeps disabled results through sync and identifies a new script even after an in-place edit', () => {
+  const music = { ...source, type: SourceType.Song, disable: false, code: 'original' };
+  const pack = { url: '', disable: false, detail: { id: 'a', name: '唱片', urls: [music], version: 1 } };
+  const entries = [...checkEntries([pack]).values()];
+  assert.deepEqual(entries.map(entry => entry.kind), ['song', 'playlist']);
+  music.disable = true;
+  const synced = [...checkEntries([structuredClone(pack)]).values()];
+  assert.ok(synced.every((item, i) => sameCheckSource(entries[i], item)));
+  const jobs = synced.map(entry => ({ ...entry, state: 'timeout' as const, elapsed: 15000 }));
+  const rows = checkResults(jobs, '唱片', true);
+  assert.equal(rows.failed.length, 2);
+  assert.deepEqual(rows.disabled, rows.failed);
+  assert.equal(failedCheckSources(rows.failed).size, 0);
+  for (const item of [{ code: 'edited' }, { url: 'new' }]) {
+    Object.assign(music, item);
+    assert.equal(sameCheckSource(entries[0], [...checkEntries([pack]).values()][0]), false);
+    Object.assign(music, { code: 'original', url: '' });
+  }
+  pack.detail.version++;
+  assert.equal(sameCheckSource(entries[0], [...checkEntries([pack]).values()][0]), false);
+});
+
+it('separates packs with identical source IDs and respects a disabled parent', () => {
+  const first = { url: '', disable: true, detail: { id: 'a', name: 'A', urls: [source], version: 1 } };
+  const second = { url: '', disable: false, detail: { ...first.detail, id: 'b', name: 'B', urls: [{ ...source }] } };
+  const entries = [...checkEntries([first, second]).values()];
+  assert.deepEqual(entries.map(entry => entry.disabled), [true, false]);
+  assert.equal(sameCheckSource(entries[0], entries[1]), false);
+  assert.equal(checkEntries([]).size, 0);
+  recordSourceResult('one', 'check', 'matches', 20, 'a');
+  recordSourceResult('one', 'check', 'timeout', 15000, 'b');
+  assert.equal(sourceStatus('one', 'a')[0].failed, false);
+  assert.equal(sourceStatus('one', 'b')[0].failed, true);
+  forgetSourceCheck('one', 'b');
+  assert.equal(sourceStatus('one', 'b').length, 0);
+  assert.equal(sourceStatus('one', 'a').length, 1);
+});
+
+it('excludes partially failing music even when the healthy channel is filtered out', () => {
+  const failed = { state: 'timeout' as const, source };
+  for (const state of ['matches', 'empty', 'stopped', 'idle'] as const) {
+    const jobs = [failed, { state, source }];
+    const results = checkResults(jobs, '', false);
+    assert.deepEqual(results.partial, [failed]);
+    assert.equal(failedCheckSources(results.failed, jobs).size, 0);
+  }
+});
+
+it('classifies invalid lists, valid empties, usable groups and safe failure messages', () => {
+  assert.equal(checkOutcome({ list: [{}] }).reason, '列表格式异常');
+  assert.equal(checkOutcome({ list: [null, { title: '  ' }] }).state, 'unavailable');
+  assert.equal(checkOutcome({ list: [] }).state, 'empty');
+  assert.equal(checkOutcome([]).state, 'empty');
+  assert.equal(checkOutcome([null, { list: [{ name: '歌曲' }] }]).state, 'matches');
+  assert.equal(checkOutcome({ list: [{ cover: ['picture'] }] }).state, 'matches');
+  assert.equal(checkFailure(new Error('HTTP 403: private body')), '访问受限 403');
+  assert.equal(checkFailure(new Error('network error')), '网络异常');
+  assert.equal(checkFailure(new SyntaxError('JSON')), '解析失败');
+});
+
+it('releases occupied slots on stop without waiting for uncooperative requests', { timeout: 2000 }, async () => {
+  const batch = new AbortController();
+  let started = 0;
+  let aborted = 0;
+  const jobs = Array.from({ length: LIST_REQUEST_CONCURRENCY }, () => ({ state: 'idle' as BatchState }));
+  await runSourceBatch(jobs, batch.signal, async (_, __, signal) => {
+    signal.addEventListener('abort', () => aborted++);
+    if (++started === jobs.length)
+      batch.abort();
+    return new Promise(() => {});
+  }, () => assert.fail('accepted stale response'));
+  assert.equal(aborted, jobs.length);
+  await runSourceBatch(jobs, new AbortController().signal, async () => true, () => {});
+  assert.ok(jobs.every(job => job.state === 'matches'));
+});
+
+it('cancels only the changed source during a batch', { timeout: 2000 }, async () => {
+  const first = new AbortController();
+  const jobs = [{ state: 'idle' as BatchState, cancelSignal: first.signal }, { state: 'idle' as BatchState }];
+  const completed: number[] = [];
+  await runSourceBatch(jobs, new AbortController().signal, async (job) => {
+    if (job === jobs[0])
+      return new Promise(() => {});
+    first.abort();
+    return true;
+  }, job => completed.push(jobs.indexOf(job)));
+  assert.deepEqual(completed, [1]);
 });
 
 it('checks all switch-source groups and keeps the book author filter', () => {

@@ -46,7 +46,7 @@
 
 ### ☁️ 同步与设置
 
-支持 Windows 与 Android 端账号登录。提供云端同步功能（需手动同步），可同步收藏夹与偏好设置。
+Windows 与 Android 登录同一账号并获得云同步权限后，可在「个人中心」管理同步。自动同步和手动传输均支持订阅源、五类收藏、四类历史、音乐播放进度和队列。「立即同步」会马上同步已开启的类型。手动上传和下载默认不选历史、音乐进度和队列。应用偏好和下载文件保留在本机。详见[云同步使用指南](docs/CLOUD_SYNC.md)。
 
 ---
 
@@ -88,17 +88,28 @@
 
 本项目基于 **Tauri v2** + **Vue 3** 构建，追求极致性能与原生体验。
 
-- **Core**: Tauri (Rust)
+- **Core**: Tauri 2.13 (Rust)
 - **UI**: Vue 3, Vite, TailwindCSS, Vant (Mobile), Vuetify (Desktop)
 - **State**: Pinia
 
 ### 本地构建
 
-1.  环境要求: Node.js (LTS), Rust, pnpm.
+1.  安装 Node.js LTS、pnpm 和 rustup。仓库通过 `rust-toolchain.toml` 选择 Rust 1.101.0。
 2.  克隆仓库: `git clone https://github.com/moshstudio/wuji-tauri.git`
 3.  安装依赖: `pnpm install`
 4.  运行开发环境: `pnpm tauri dev`
 5.  打包构建: `pnpm tauri build`
+
+Android 构建使用 JDK 21、Android SDK 36 和 NDK。在仓库内运行 `rustup target add aarch64-linux-android`，再用 `pnpm tauri android build --debug --target aarch64 --apk` 验证 ARM64 构建。其他架构需为项目工具链另行添加对应的 Rust 目标。
+
+升级 Tauri 时，将 `@tauri-apps/api` 和 `tauri` 保持在同一次版本，并同步更新前端与 Rust 两端的官方插件版本。提交 `src-tauri/Cargo.lock`，在 Windows 上运行 `pnpm test:native` 验证 WebView2 创建失败后仍能加载新窗口。
+
+### 提交前检查
+
+- `pnpm check` 检查应用和公共包的类型，运行前端测试和 ESLint。
+- `pnpm test` 自动发现 `src` 和 `packages/*/src` 下的 `*.test.ts` 文件。
+- `pnpm test:native` 运行 Rust 主库和桌面 WebView 插件测试。
+- `pnpm build` 验证前端生产构建。Android 仪器测试和真机操作需单独验证。
 
 </details>
 

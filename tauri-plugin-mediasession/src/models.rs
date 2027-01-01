@@ -8,15 +8,15 @@ pub struct BooleanResponse {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct PlayMusicItemRequest {
-    title: String,
-    artist: Option<String>,
-    album: Option<String>,
-    cover: Option<String>,
+    pub(crate) title: String,
+    pub(crate) artist: Option<String>,
+    pub(crate) album: Option<String>,
+    pub(crate) cover: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct PlaybackStateRequest {
-    state: String,
+    pub(crate) state: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -25,4 +25,3 @@ pub struct PositionStateRequest {
     position: Option<f32>,
     playback_rate: Option<f32>,
 }
-

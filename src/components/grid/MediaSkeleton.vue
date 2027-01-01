@@ -50,7 +50,6 @@ const rows = computed(() => {
 .media-skeleton {
   padding: 14px 16px;
   pointer-events: none;
-  animation: skeleton-enter 140ms 160ms backwards;
 }
 .source-sections .media-skeleton {
   padding-inline: 0;
@@ -64,6 +63,7 @@ const rows = computed(() => {
   from { opacity: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .media-skeleton { animation: skeleton-enter 140ms 160ms backwards; }
   .placeholder { animation: skeleton-pulse 1.2s ease-in-out infinite alternate; }
   @keyframes skeleton-pulse {
     to { opacity: 0.6; }

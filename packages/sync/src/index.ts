@@ -11,4 +11,5 @@ export * from './queue';
 export * from './session';
 export * from './subscribeMerge';
 export * from './tombstone';
+export * from './transport';
 export * from './types';

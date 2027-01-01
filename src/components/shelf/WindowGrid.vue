@@ -3,6 +3,7 @@ import type { MediaGridKind } from '@/utils/mediaGrid';
 import { useElementSize } from '@vueuse/core';
 import { computed, ref, watch } from 'vue';
 import { mediaGrid } from '@/utils/mediaGrid';
+import { animateRemoval, vReflow } from '@/utils/motion';
 
 const props = defineProps<{
   items: T[];
@@ -13,6 +14,7 @@ const props = defineProps<{
 }>();
 
 const viewport = ref<HTMLElement>();
+const content = ref<HTMLElement>();
 const { width, height } = useElementSize(viewport);
 const top = ref(0);
 const grid = computed(() => mediaGrid(props.kind, width.value, props.large));
@@ -34,21 +36,26 @@ function reset() {
     viewport.value.scrollTop = 0;
 }
 watch([columns, () => props.kind, () => props.large, () => props.waterfall], reset);
-defineExpose({ reset });
+defineExpose({ reset, animateRemoval: () => animateRemoval(content.value) });
 </script>
 
 <template>
-  <div ref="viewport" class="shelf-viewport min-h-0 flex-1 overflow-y-auto" :data-grid="kind" @scroll="top = viewport?.scrollTop || 0">
+  <div
+    ref="viewport" class="media-reveal shelf-viewport relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+    :data-grid="kind" :style="{ '--media-caption-height': `${grid.captionHeight}px` }"
+    @scroll="top = viewport?.scrollTop || 0"
+  >
     <div
+      ref="content"
+      v-reflow="[kind, large, waterfall]"
       :class="{ grid: !waterfall }"
       :style="{
-        '--media-caption-height': `${grid.captionHeight}px`,
-        'gap': `${grid.gap}px`,
-        'gridTemplateColumns': `repeat(${columns}, minmax(0, 1fr))`,
-        'gridAutoRows': `${grid.cardHeight}px`,
-        'columnCount': waterfall ? columns : undefined,
-        'paddingTop': `${range.before}px`,
-        'paddingBottom': `${range.after + grid.gap}px`,
+        gap: `${grid.gap}px`,
+        gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+        gridAutoRows: `${grid.cardHeight}px`,
+        columnCount: waterfall ? columns : undefined,
+        paddingTop: `${range.before}px`,
+        paddingBottom: `${range.after + grid.gap}px`,
       }"
     >
       <div v-for="(item, i) in visible" :key="itemKey(item)" class="min-w-0" :class="{ 'break-inside-avoid': waterfall }" :style="{ marginBottom: waterfall ? `${grid.gap}px` : undefined }">

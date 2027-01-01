@@ -6,10 +6,11 @@ import type {
 import type { BookSource } from '@/types';
 import type { OfflineBook } from '@/utils/offlineBooks';
 import type { LineData } from '@/utils/reader/types';
+import { useDocumentVisibility, useEventListener } from '@vueuse/core';
 import { storeToRefs } from 'pinia';
 import { keepScreenOn } from 'tauri-plugin-keep-screen-on-api';
 import { showToast } from 'vant';
-import { computed, onActivated, onDeactivated, onUnmounted, ref, toRaw, watch } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onUnmounted, ref, toRaw, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import MembershipCornerBadge from '@/components/badge/MembershipCornerBadge.vue';
 import BookThemePicker from '@/components/book/BookThemePicker.vue';
@@ -19,6 +20,7 @@ import ReaderFeedback from '@/components/reader/ReaderFeedback.vue';
 import SourceReplacement from '@/components/reader/SourceReplacement.vue';
 import { useBookResume } from '@/hooks/useBookResume';
 import { useBookSwitchSource } from '@/hooks/useBookSwitchSource';
+import { useForegroundChapter } from '@/hooks/useForegroundChapter';
 import { pendingSourceSwitch, previewItem } from '@/hooks/useShelfSourceSwitch';
 import { useStatusBar } from '@/hooks/useStatusBar';
 import { router } from '@/router';
@@ -34,6 +36,7 @@ import {
   useTTSStore,
 } from '@/store';
 import { useBackStore } from '@/store/backStore';
+import { useCloudSyncScheduler } from '@/store/cloudSyncScheduler';
 import { retryOnFalse, sleep } from '@/utils';
 import {
   confirmSwitchSource,
@@ -63,7 +66,10 @@ const {
   isPrev?: string;
 }>();
 
-const { cachedBook, progress } = useBookResume();
+const { cachedBook, progress, readingRecord } = useBookResume();
+const sync = useCloudSyncScheduler();
+const restoredPosition = ref(0);
+let applyingPosition = false;
 const cachedDirectory = ref<OfflineBook>();
 const errorMessage = ref('');
 const readerVisit = ref(0);
@@ -93,6 +99,9 @@ watch(() => displayStore.showViewSettingDialog, (visible) => {
 });
 const { bookShelf } = storeToRefs(shelfStore);
 const route = useRoute();
+const restoringPath = ref(router.options.history.state.restoreTab ? route.fullPath : '');
+let displayedAt = 0;
+let lastSavedChapter: string | undefined;
 
 const bookSource = ref<BookSource>();
 const book = ref<BookItem>();
@@ -107,7 +116,7 @@ function hasGapBefore(id: string) {
 }
 
 function saveProgress(item: BookItem, chapter: BookChapter, page?: number, first?: LineData) {
-  if (item !== book.value || chapterFailed.value)
+  if (applyingPosition || item !== book.value || chapterFailed.value)
     return;
   if (page !== undefined && first) {
     chapter.readingPage = page;
@@ -120,6 +129,10 @@ function saveProgress(item: BookItem, chapter: BookChapter, page?: number, first
     return;
   }
   shelfStore.updateBookReadInfo(item, chapter);
+  displayedAt = Date.now();
+  if (lastSavedChapter && lastSavedChapter !== chapter.id)
+    void sync.flushNow();
+  lastSavedChapter = chapter.id;
   if (cachedDirectory.value && settings.recordHistory)
     chapterStore.forgetLegacyPosition(cachedDirectory.value.cacheId);
 }
@@ -545,11 +558,58 @@ function displayChapter(item: BookItem, chapter: BookChapter, content: string) {
   readingChapter.value = chapter;
   readingChapterContent.value = content;
   loadingMessage.value = '';
-  saveProgress(item, chapter);
+  // 系统回收后恢复旧路由不能算一次新阅读，否则会用本机时间覆盖电脑的进度。
+  if (applyingPosition || restoringPath.value === route.fullPath) {
+    const saved = readingRecord(item);
+    displayedAt = saved?.lastReadChapter?.id === chapter.id ? saved.lastReadTime ?? 0 : 0;
+    lastSavedChapter = chapter.id;
+  }
+  else {
+    saveProgress(item, chapter);
+  }
+  restoringPath.value = '';
   if (!item.chapters?.length)
     void ensureChaptersInBackground();
   void loadAdjacentChapters(chapter);
 }
+
+const visibility = useDocumentVisibility();
+const cancelForegroundChapter = useForegroundChapter({
+  visible: () => !restoringPath.value && visibility.value === 'visible',
+  reader: () => {
+    if (!book.value || route.name !== 'BookRead' || ttsStore.isReading || loadingMessage.value
+      || chapterFailed.value || pendingSourceSwitch('book', book.value) || showSwitchSourceDialog.value) {
+      return;
+    }
+    return JSON.stringify([sourceId, bookId, chapterGeneration]);
+  },
+  chapterId: () => readingChapter.value?.id,
+  displayedAt: () => displayedAt,
+  position: () => book.value && readingRecord(book.value),
+  refresh: () => sync.refreshProgress('book'),
+  load: chapter => bookReadWithRetry(chapterList.value.find(c => c.id === chapter.id) ?? chapter),
+  display(saved, content) {
+    if (!book.value)
+      return;
+    const target = chapterList.value.find(c => c.id === saved.id) ?? { ...saved };
+    restoreReadingPosition(target, saved);
+    cancelChapterLoad();
+    // 重新定位翻页和滚动视图。旧滚动视图卸载时不能写回原章节。
+    applyingPosition = true;
+    restoredPosition.value++;
+    displayChapter(book.value, target, content);
+    void nextTick(() => {
+      applyingPosition = false;
+    });
+    void router.replace({
+      params: { ...route.params, chapterId: target.id, isPrev: '' },
+      query: route.query,
+    });
+  },
+});
+// 已开始本地操作时，迟到的网络响应不能抢走阅读位置。
+useEventListener(document, ['pointerdown', 'keydown', 'wheel'], cancelForegroundChapter);
+onDeactivated(cancelForegroundChapter);
 
 async function fetchChapter(ticket: number, chapter: BookChapter | undefined, refresh: boolean) {
   if (!book.value)
@@ -901,7 +961,7 @@ onDeactivated(() => {
 <template>
   <component
     :is="bookStore.readMode === 'slide' ? BookReadSwiper : BookReadScroller"
-    :key="JSON.stringify([sourceId, bookId, readerVisit])"
+    :key="JSON.stringify([sourceId, bookId, readerVisit, restoredPosition])"
     v-bind="bookStore.readMode === 'scroll'
       ? { hasGapBefore, loadChapterContent }
       : { isPrev: isPrevBool, prevChapterContent, nextChapterContent, fullScreenClickToNext: bookStore.fullScreenClickToNext, prevChapter }"

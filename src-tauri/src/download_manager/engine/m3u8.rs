@@ -699,6 +699,7 @@ pub async fn download_m3u8_to_path<R: Runtime>(
         let mut inner = manager.lock().await;
         if let Some(task) = inner.get_task_mut(&task_id) {
             if matches!(task.status, TaskStatus::Downloading | TaskStatus::Pending) {
+                task.record_output(chunk_index, &save_path_buf);
                 task.completed_chunks.insert(chunk_index);
                 task.chunk_progress.insert(chunk_index, 1.0);
                 let task_clone = task.clone();

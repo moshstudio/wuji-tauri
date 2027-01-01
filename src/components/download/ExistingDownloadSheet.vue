@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { useEventListener } from '@vueuse/core';
 import { onBeforeUnmount, shallowRef, watch } from 'vue';
+import { useVideoOverlayTarget } from '@/composables/useVideoOverlayTarget';
 import { downloadPrompt, finishDownloadChoice } from '@/store/download/conflict';
 import { registerOverlayBackHandler } from '@/utils/overlayBack';
+
+const target = useVideoOverlayTarget();
 
 // 关闭动画结束前保留文案和高度，避免面板瞬间缩小。
 const content = shallowRef(downloadPrompt.value);
@@ -32,7 +35,7 @@ onBeforeUnmount(cancel);
 
 <template>
   <van-action-sheet
-    :show="!!downloadPrompt" class="media-sheet download-choice" teleport="body"
+    :show="!!downloadPrompt" class="media-sheet download-choice" :teleport="target"
     :title="content?.title" :description="content?.name"
     :actions="content?.actions" cancel-text="取消"
     :close-on-click-action="false" close-on-popstate

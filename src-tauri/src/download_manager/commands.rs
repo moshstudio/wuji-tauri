@@ -90,6 +90,7 @@ pub async fn add_task<R: Runtime>(
             task.total_size = 0;
             task.http_validator = None;
             task.completed_chunks.clear();
+            task.chunk_files.clear();
             task.chunk_progress.clear();
         }
         task.title = title;
@@ -281,9 +282,14 @@ pub async fn mark_chunk_completed<R: Runtime>(
     manager: State<'_, DownloadManager>,
     task_id: String,
     index: u32,
+    filename: String,
 ) -> Result<()> {
     let mut inner = manager.lock().await;
     if let Some(task) = inner.get_task_mut(&task_id) {
+        if task.status != TaskStatus::Downloading {
+            return Err(Error::TaskStopped);
+        }
+        task.record_output(index, std::path::Path::new(&filename));
         if task.completed_chunks.insert(index) {
             let task_clone = task.clone();
             inner.save_tasks();
@@ -338,22 +344,14 @@ pub async fn resume_task<R: Runtime>(
                     .metadata()
                     .is_ok_and(|m| m.len() > 0)
             });
-        } else if !task.save_path.is_dir() {
-            task.completed_chunks.clear();
-            task.downloaded_size = 0;
-        } else if task.category == Category::Video {
-            // 旧版本将 HTTP 剧集误存为临时 .chunk，这些索引需要重新下载。
-            let dir = super::engine::collection::get_temp_dir(&task.save_path)?;
-            if dir.exists() {
-                task.completed_chunks
-                    .retain(|i| !dir.join(format!("{i:06}.chunk")).exists());
-            }
+        } else {
+            task.verify_outputs();
         }
     } else if task.category == Category::Music {
         // 兼容旧版把已缓存的单曲标记成一个分片的任务。
         task.total_chunks = 0;
     }
-    let m3u8 = task.url.to_lowercase().contains(".m3u8");
+    let m3u8 = task.is_hls();
     inner.update_task_status(&id, TaskStatus::Downloading)?;
     if let Some(task) = inner.tasks.get(&id) {
         let _ = app.emit("download-progress", task);
@@ -497,8 +495,6 @@ pub async fn show_in_folder<R: Runtime>(
     id: String,
     open_file: Option<bool>,
 ) -> Result<()> {
-    use tauri_plugin_opener::OpenerExt;
-
     let open_file = open_file.unwrap_or(false);
     let path = {
         let inner = manager.lock().await;
@@ -521,9 +517,21 @@ pub async fn show_in_folder<R: Runtime>(
             .ok_or_else(|| Error::Other("文件夹尚不存在".into()))?
             .to_path_buf()
     };
-    app.opener()
-        .open_path(target.to_string_lossy(), None::<String>)
-        .map_err(|_| Error::Other("无法打开，请检查文件或默认打开方式".into()))
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_commands::CommandsExt;
+        app.commands()
+            .open_download(&target, open_file)
+            .await
+            .map_err(|err| Error::Other(err.to_string()))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_path(target.to_string_lossy(), None::<String>)
+            .map_err(|_| Error::Other("无法打开，请检查文件或默认打开方式".into()))
+    }
 }
 
 #[cfg(test)]

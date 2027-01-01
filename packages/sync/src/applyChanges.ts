@@ -28,7 +28,7 @@ function changeClock(change: SyncEntityChange) {
 
 function shelfClock(shelf: any) {
   return {
-    clientUpdatedAt: Number(shelf?.createTime || 0),
+    clientUpdatedAt: Number(shelf?._modifiedAt || shelf?.createTime || 0),
     deviceId: shelf?._sync?.deviceId,
     mutationId: shelf?._sync?.mutationId,
   };

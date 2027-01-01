@@ -86,6 +86,8 @@ export function describeEntry(entry: Entry, source: ShelfSource = { name: '' }) 
     const unit = 'book' in entry ? '章' : '话';
     started = !!last;
     progress = last ? `读至 ${last.title}` : '未开始阅读';
+    if ('comic' in entry && last?.readingPage != null)
+      progress += ` · 第 ${last.readingPage + 1} 张`;
     const index = last ? chapters?.findIndex(c => c.id === last.id) : undefined;
     if (chapters?.length && index !== undefined) {
       if (index >= 0) {

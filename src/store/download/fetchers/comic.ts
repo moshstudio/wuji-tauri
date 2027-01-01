@@ -117,7 +117,7 @@ export async function runComicFetcher(
               expectedPages: res.photos.length,
             });
 
-            await invokePlugin('mark_chunk_completed', { taskId, index: i });
+            await invokePlugin('mark_chunk_completed', { taskId, index: i, filename: `${safeChapterTitle}.cbz` });
           }
           catch (packErr) {
             console.error(

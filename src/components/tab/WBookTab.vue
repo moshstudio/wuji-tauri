@@ -1,15 +1,13 @@
 <script setup lang="ts">
-import type {
-  BookItem,
-  BookList,
-} from '@wuji-tauri/source-extension';
+import type { BookItem } from '@wuji-tauri/source-extension';
 import type { BookSource } from '@/types';
 import { WBookCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
-import { ref, watch } from 'vue';
 import MediaGrid from '@/components/grid/MediaGrid.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
 import { useDisplayStore } from '@/store';
+
+import { useSourceTabs } from './useSourceTabs';
 
 const props = defineProps<{
   source: BookSource;
@@ -24,67 +22,11 @@ const props = defineProps<{
 const displayStore = useDisplayStore();
 const { paginationPosition } = storeToRefs(displayStore);
 
-const active = ref(0);
-const tabLoading = ref<Record<number, boolean>>({});
-
-function isTabLoading(index: number) {
-  return !!tabLoading.value[index];
-}
-
-async function load(i: number | string) {
-  if (!props.source.list || !Array.isArray(props.source.list))
-    return;
-  const index = Number(i);
-  if (Number.isNaN(index))
-    return;
-
-  const t = props.source.list[index];
-  if (t.list && t.list.length)
-    return;
-  if (tabLoading.value[index])
-    return;
-
-  tabLoading.value = { ...tabLoading.value, [index]: true };
-  try {
-    await props.toPage(props.source, 1, t.type);
-  }
-  finally {
-    const next = { ...tabLoading.value };
-    delete next[index];
-    tabLoading.value = next;
-  }
-}
-
-function changePage(index: number, pageNo?: number) {
-  if (!props.source.list)
-    return;
-  let t: BookList;
-  if (Array.isArray(props.source.list)) {
-    t = props.source.list[index];
-  }
-  else {
-    t = props.source.list;
-  }
-  props.toPage(props.source, pageNo, t.type, true);
-}
+const { active, isTabLoading, load, changePage } = useSourceTabs(props);
 
 function toDetail(item: BookItem) {
   props.toDetail(props.source, item);
 }
-
-watch(
-  () => props.source.list,
-  (list) => {
-    if (!Array.isArray(list))
-      return;
-    // 分类变化后，防止 active 指向无效索引导致内容区表现异常
-    if (active.value >= list.length) {
-      active.value = 0;
-    }
-    load(active.value);
-  },
-  { immediate: true },
-);
 </script>
 
 <template>

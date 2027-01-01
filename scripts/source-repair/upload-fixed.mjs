@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+import { existsSync } from 'node:fs';
 /**
  * 上传 fixed/ 中的源码到服务器。
  * 默认 dry-run；需显式 --execute 才会 PATCH。
@@ -5,13 +7,13 @@
  *   node scripts/source-repair/upload-fixed.mjs
  *   node scripts/source-repair/upload-fixed.mjs --execute
  */
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-import { extractAccessToken } from './lib/token.mjs';
 import { apiGet, apiPatch } from './lib/api.mjs';
+import { extractAccessToken } from './lib/token.mjs';
 
 const RUN_DATE = process.env.SOURCE_REPAIR_DATE || '2026-11-26';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -77,10 +79,11 @@ async function main() {
       const verify = await apiGet(`source-content/${item.contentId}`, token);
       entry.verified = typeof verify?.code === 'string' && verify.code.length === code.length;
       console.log(
-        `  OK ${item.sourceName}/${item.contentName}` +
-          (entry.verified ? ' (verified)' : ' (verify length mismatch)'),
+        `  OK ${item.sourceName}/${item.contentName}${
+          entry.verified ? ' (verified)' : ' (verify length mismatch)'}`,
       );
-    } catch (err) {
+    }
+    catch (err) {
       entry.status = 'error';
       entry.error = err instanceof Error ? err.message : String(err);
       console.error(`  FAIL ${item.sourceName}/${item.contentName}: ${entry.error}`);

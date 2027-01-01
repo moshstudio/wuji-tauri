@@ -9,6 +9,7 @@ import SongSourcePicker from '@/components/songbar/SongSourcePicker.vue';
 import TrackSkipButton from '@/components/songbar/TrackSkipButton.vue';
 import { useSongShelfStore, useSongStore } from '@/store';
 import { transTime } from '@/utils';
+import { vSwap } from '@/utils/motion';
 import { sameMedia } from '@/utils/shelfIdentity';
 
 const props = defineProps<{
@@ -85,7 +86,9 @@ watch(song, () => {
 
 <template>
   <div class="media-page player relative flex h-full min-h-0 flex-col overflow-hidden" aria-label="正在播放">
-    <img v-if="artwork" class="backdrop" :src="artwork" alt="">
+    <Transition name="artwork">
+      <img v-if="artwork" :key="artwork" class="backdrop" :src="artwork" alt="">
+    </Transition>
     <header class="player-header relative flex shrink-0 items-center justify-between">
       <button class="media-tool" aria-label="收起播放页" @click="back()">
         <van-icon name="arrow-down" size="22" />
@@ -109,15 +112,19 @@ watch(song, () => {
       <div class="art-panel">
         <div class="art-frame">
           <div class="art relative">
-            <LoadImage
-              v-if="cover" :key="cover" :src="cover" :headers="song.picHeaders"
-              fit="cover" width="100%" height="100%" @load="onCoverLoad" @error="failedCover = song.bigPicUrl"
-            >
-              <template #error>
-                <span class="record" aria-hidden="true" />
-              </template>
-            </LoadImage>
-            <span v-else class="record" aria-hidden="true" />
+            <Transition name="artwork">
+              <div v-if="cover" :key="cover" class="cover-image size-full" :class="{ ready: artwork }">
+                <LoadImage
+                  :src="cover" :headers="song.picHeaders"
+                  fit="cover" width="100%" height="100%" @load="onCoverLoad" @error="failedCover = song.bigPicUrl"
+                >
+                  <template #error>
+                    <span class="record" aria-hidden="true" />
+                  </template>
+                </LoadImage>
+              </div>
+              <span v-else class="record" aria-hidden="true" />
+            </Transition>
             <button v-if="lyric?.length" class="open-lyrics absolute inset-0" aria-label="查看完整歌词" @click="showLyric = true" />
           </div>
         </div>
@@ -147,7 +154,7 @@ watch(song, () => {
           <button v-if="artwork" class="thumbnail" aria-label="显示封面" @click="showLyric = false">
             <img class="size-full object-cover" :src="artwork" alt="">
           </button>
-          <div class="min-w-0 flex-1">
+          <div v-swap="[song?.sourceId, song?.id]" class="min-w-0 flex-1">
             <h1 class="truncate" :title="song?.name">
               {{ song?.name || (song?.id ? '未知歌曲' : '等待播放') }}
             </h1>
@@ -160,7 +167,7 @@ watch(song, () => {
             :disabled="!song?.id" :aria-label="liked ? '取消喜欢' : '喜欢'" :aria-pressed="liked"
             @click="liked ? shelves.removeSongFromShelf(song) : shelves.addSongToShelf(song)"
           >
-            <Transition name="song-icon">
+            <Transition name="media-icon">
               <van-icon :key="Number(liked)" :name="liked ? 'like' : 'like-o'" :color="liked ? 'var(--van-danger-color)' : undefined" size="24" />
             </Transition>
           </button>
@@ -288,6 +295,12 @@ watch(song, () => {
   box-shadow: 0 16px 32px -12px rgb(23 15 36 / 30%), 0 2px 6px rgb(0 0 0 / 6%);
   --van-image-placeholder-background: transparent;
   --van-image-error-icon-color: var(--media-song);
+}
+.art > :not(.open-lyrics) { grid-area: 1 / 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .cover-image.ready :deep(.van-image__img) { animation: media-reveal 200ms ease-out; }
+  .artwork-enter-active, .artwork-leave-active { transition: opacity 240ms; }
+  .artwork-enter-from, .artwork-leave-to { opacity: 0; }
 }
 .record {
   width: 75%;

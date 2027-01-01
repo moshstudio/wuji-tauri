@@ -17,6 +17,11 @@ pub(crate) async fn fetch<R: Runtime>(
     app: AppHandle<R>,
     payload: FetchRequest,
 ) -> Result<FetchResponse> {
-    dbg!(&payload);
     app.mywebview().fetch(payload).await
+}
+
+#[command]
+pub(crate) async fn shutdown<R: Runtime>(_app: AppHandle<R>) {
+    #[cfg(desktop)]
+    _app.mywebview().shutdown();
 }

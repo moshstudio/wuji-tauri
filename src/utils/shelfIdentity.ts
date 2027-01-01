@@ -14,6 +14,7 @@ const keys: Partial<Record<SyncTypes, string>> = {
   [SyncTypes.BookHistory]: 'book',
   [SyncTypes.ComicHistory]: 'comic',
   [SyncTypes.VideoHistory]: 'video',
+  [SyncTypes.SongHistory]: 'song',
   [SyncTypes.BookShelf]: 'book',
   [SyncTypes.ComicShelf]: 'comic',
   [SyncTypes.VideoShelf]: 'video',
@@ -25,7 +26,7 @@ export function syncKey(entry: unknown, item: MediaId) {
 }
 export function mapShelfEntry(type: SyncTypes, entry: any, encode: boolean) {
   const key = keys[type];
-  if (!key || !entry?._sourceScoped)
+  if (!key || !entry || (encode && !entry._sourceScoped))
     return entry;
   const item = key === 'photo' ? entry : entry[key];
   if (!item?.id)
@@ -37,11 +38,17 @@ export function mapShelfEntry(type: SyncTypes, entry: any, encode: boolean) {
     id = mediaKey(item);
   }
   else {
-    if (entry._sourceScoped !== 'wire')
+    // 旧服务端整包拆分时丢失了书、漫画和影视的 wire 标记。
+    const legacy = entry._sourceScoped == null && !isHistorySyncType(type)
+      && (key === 'book' || key === 'comic' || key === 'video')
+      && item.sourceId && typeof item.id === 'string' && item.id.startsWith('[');
+    if (entry._sourceScoped !== 'wire' && !legacy)
       return entry;
     try {
       const pair = JSON.parse(item.id);
       if (!Array.isArray(pair) || pair.length !== 2 || pair[0] !== item.sourceId || typeof pair[1] !== 'string')
+        return entry;
+      if (legacy && (!pair[1] || JSON.stringify(pair) !== item.id))
         return entry;
       id = pair[1];
     }

@@ -23,6 +23,7 @@ const tagsText = computed(() => {
   >
     <div class="shrink-0" style="width: var(--media-book-width, 80px); height: var(--media-book-height, 100px)">
       <LoadImage
+        reveal-cover
         width="100%"
         height="100%"
         fit="cover"

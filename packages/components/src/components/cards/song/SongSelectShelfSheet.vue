@@ -35,6 +35,7 @@ const actions = computed(() => {
   <VanActionSheet
     v-model:show="show"
     class="media-sheet"
+    transition-appear
     :actions="actions"
     title="选择收藏夹"
     :description="actions.length ? undefined : '请先在音乐收藏中新建歌单'"

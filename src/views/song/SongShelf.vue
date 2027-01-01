@@ -32,7 +32,7 @@ const sort = useStorage('shelf.song.sort', 'recent');
 const pins = useStorage<string[]>('shelf.song.pinned', []);
 const selected = shallowRef<SongShelf>();
 const showActions = ref(false);
-const grid = ref<{ reset: () => void }>();
+const grid = ref<{ reset: () => void; animateRemoval: () => void }>();
 const sorts = [{ text: '最近收藏', value: 'recent' }, { text: '名称排序', value: 'name' }, { text: '歌曲最多', value: 'size' }];
 function count(s: SongShelf) {
   if (s.type !== SongShelfType.playlist)
@@ -77,6 +77,7 @@ async function remove(s: SongShelf, verb: string) {
     confirmButtonColor: 'var(--van-danger-color)',
   }).catch(() => false);
   if (ok && shelfStore.removeSongShelf(s)) {
+    grid.value?.animateRemoval();
     pins.value = pins.value.filter(id => id !== mediaKey(s.playlist));
     showToast(`已${verb}`);
   }
@@ -183,7 +184,7 @@ useAndroidOverlayBack(showAddSheet);
             <ShelfSourceLine :source="source(s)" :details="[countLabel(s)]" />
           </PosterCard>
           <button class="poster-more" :aria-label="`管理 ${s.playlist.name}`" @click="more(s)">
-            <van-icon name="ellipsis" size="18" />
+            <van-icon name="ellipsis" />
           </button>
         </div>
       </template>

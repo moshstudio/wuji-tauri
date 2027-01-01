@@ -1,10 +1,13 @@
-import { getSourceTypeTheme } from '@wuji-tauri/components';
+import { getSourceTypeTheme } from '@wuji-tauri/components/utils/source.ts';
 import { computed } from 'vue';
+import { useRouter } from 'vue-router';
+import { tabLocation } from '@/hooks/useBackHistory';
 import { useDisplayStore } from '@/store';
 
 // 两端共享分类顺序、图标和上次停留的位置。
 export function useTabPages() {
   const display = useDisplayStore();
+  const router = useRouter();
   return computed(() => {
     const destinations = {
       Home: { selectedIcon: 'wap-home', to: '/home' },
@@ -20,7 +23,8 @@ export function useTabPages() {
         return [];
       return [{
         name,
-        ...destination,
+        selectedIcon: destination.selectedIcon,
+        to: tabLocation(router, destination.to),
         icon: `${destination.selectedIcon}-o`,
         theme: getSourceTypeTheme(name),
       }];

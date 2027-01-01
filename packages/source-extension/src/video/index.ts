@@ -1,6 +1,7 @@
 import _ from 'lodash';
 import { nanoid } from 'nanoid';
 import { Extension, transformResult } from '../baseExtension';
+import { restoreLegacyCovers } from './legacyCovers';
 
 export interface VideoUrlMap {
   url: string;
@@ -242,7 +243,9 @@ function loadVideoExtensionString(
   try {
     const func = new Function('VideoExtension', codeString);
     const ExtensionClass = func(VideoExtension);
-    return new ExtensionClass();
+    const extension = new ExtensionClass();
+    restoreLegacyCovers(extension);
+    return extension;
   }
   catch (error) {
     console.error('Error executing code:\n', error);

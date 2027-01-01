@@ -1,7 +1,9 @@
 import type { SongInfo } from '@wuji-tauri/source-extension';
 import type { PreparedSong } from './songPlayback';
 import assert from 'node:assert/strict';
-import { it } from 'node:test'; // eslint-disable-line test/no-import-node-test
+import { it } from 'node:test';
+import { nextTick, ref, shallowRef } from 'vue';
+import { usePlaybackLyrics } from '@/hooks/usePlaybackLyrics';
 import { classifyTrial, markedTrial, matchSong, songSeconds, sourceOrder, trySongSources } from './songPlayback';
 
 const original: SongInfo = { name: 'Track', artists: ['A', 'B'], id: '1', sourceId: 'first', duration: 240000 };
@@ -74,4 +76,55 @@ it('discards late candidates and deferred versions after switching tracks', asyn
     return audio(id, id === 'edit' ? 170 : 240);
   }, async () => assert.fail(), () => current, true);
   assert.equal(result, 'cancelled');
+});
+
+it('shares lyrics with the player, follows seeks and ignores a late previous track', async () => {
+  const song = shallowRef(original);
+  const time = ref(0);
+  const playing = ref(false);
+  const enabled = ref(true);
+  let finish!: () => void;
+  let requests = 0;
+  const state = usePlaybackLyrics(song, time, playing, enabled, async (track) => {
+    requests++;
+    if (track === original) {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    }
+    return [{ position: 5000, lyric: 'second' }, { position: 1000, lyric: track.name ?? '' }];
+  });
+  playing.value = true;
+  await nextTick();
+  await state.ensureCurrentLyrics();
+  assert.equal(requests, 1);
+  song.value = { ...original, id: '2', name: 'next' };
+  await nextTick();
+  finish();
+  await nextTick();
+  assert.equal(state.sessionLyric.value, '');
+  time.value = 6;
+  assert.equal(state.sessionLyric.value, 'second');
+  time.value = 2;
+  assert.equal(state.sessionLyric.value, 'next');
+  enabled.value = false;
+  assert.equal(state.sessionLyric.value, '');
+  assert.equal(state.activeLyricIndex.value, 0);
+  assert.equal(requests, 2);
+});
+
+it('retries missing lyrics on the next play and caches successful results', async () => {
+  let requests = 0;
+  const playing = ref(false);
+  const state = usePlaybackLyrics(shallowRef(original), ref(0), playing, ref(true), async () => {
+    if (++requests === 1)
+      return undefined;
+    return [{ position: 0, lyric: 'recovered' }];
+  });
+  await state.ensureCurrentLyrics();
+  playing.value = true;
+  await nextTick();
+  await state.ensureCurrentLyrics();
+  assert.equal(requests, 2);
+  assert.equal(state.sessionLyric.value, 'recovered');
 });

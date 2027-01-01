@@ -1,15 +1,16 @@
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { installDomShim } from './lib/dom-shim.mjs';
+
+import { testOneContent } from './lib/runner.mjs';
 /**
  * 对已删除的 36 个子源，用本地 original 备份复测（更长超时）。
  * 输出：still-dead / maybe-alive 分类。
  */
 import './lib/register-hooks.mjs';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-import { installDomShim } from './lib/dom-shim.mjs';
-import { testOneContent } from './lib/runner.mjs';
 
 process.env.SOURCE_REPAIR_TIMEOUT_MS ||= '25000';
 
@@ -35,12 +36,13 @@ const REPORT_PATH = path.join(OUT_ROOT, 'reports', 'retest-deleted.json');
 const MD_PATH = path.join(OUT_ROOT, 'reports', 'retest-deleted.md');
 
 async function mapPool(items, concurrency, fn) {
-  const results = new Array(items.length);
+  const results = Array.from({ length: items.length });
   let next = 0;
   async function worker() {
     while (true) {
       const i = next++;
-      if (i >= items.length) return;
+      if (i >= items.length)
+        return;
       results[i] = await fn(items[i], i);
     }
   }
@@ -51,26 +53,27 @@ async function mapPool(items, concurrency, fn) {
 }
 
 function classify(rows) {
-  const passed = rows.filter((r) => r.status === 'passed').length;
-  const failed = rows.filter((r) => r.status === 'failed').length;
-  const skipped = rows.filter((r) => r.status === 'skipped').length;
+  const passed = rows.filter(r => r.status === 'passed').length;
+  const failed = rows.filter(r => r.status === 'failed').length;
+  const skipped = rows.filter(r => r.status === 'skipped').length;
   const usefulMethods = rows.filter(
-    (r) =>
+    r =>
       r.status === 'passed'
       && !['load'].includes(r.method),
   );
   const listOrSearchPass = rows.some(
-    (r) =>
+    r =>
       r.status === 'passed'
       && /recommend|search|list|playlist|song/i.test(r.method),
   );
   let verdict = 'still-dead';
   if (usefulMethods.length >= 2 || (listOrSearchPass && passed >= 1)) {
     verdict = 'maybe-alive';
-  } else if (passed >= 1) {
+  }
+  else if (passed >= 1) {
     verdict = 'weak-alive';
   }
-  return { passed, failed, skipped, verdict, fails: rows.filter((r) => r.status === 'failed') };
+  return { passed, failed, skipped, verdict, fails: rows.filter(r => r.status === 'failed') };
 }
 
 const { candidates } = JSON.parse(await readFile(DELETE_PATH, 'utf8'));
@@ -112,8 +115,8 @@ const per = await mapPool(candidates, CONCURRENCY, async (item, index) => {
   return { ...item, ...summary, results };
 });
 
-const maybeAlive = per.filter((x) => x.verdict === 'maybe-alive' || x.verdict === 'weak-alive');
-const stillDead = per.filter((x) => x.verdict === 'still-dead' || x.verdict === 'no-backup');
+const maybeAlive = per.filter(x => x.verdict === 'maybe-alive' || x.verdict === 'weak-alive');
+const stillDead = per.filter(x => x.verdict === 'still-dead' || x.verdict === 'no-backup');
 
 const report = {
   testedAt: new Date().toISOString(),
@@ -141,7 +144,8 @@ const md = [
 ];
 if (maybeAlive.length === 0) {
   md.push('（无）', '');
-} else {
+}
+else {
   md.push('| 源 | 子源 | 类型 | 判定 | passed/failed/skipped |', '|----|------|------|------|------------------------|');
   for (const x of maybeAlive) {
     md.push(`| ${x.sourceName} | ${x.contentName} | ${x.type} | ${x.verdict} | ${x.passed}/${x.failed}/${x.skipped} |`);

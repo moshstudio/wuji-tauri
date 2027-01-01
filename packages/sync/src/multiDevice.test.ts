@@ -1,7 +1,7 @@
 import type { LwwClock } from './clock';
 import type { CloudSyncOp } from './types';
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test'; // eslint-disable-line test/no-import-node-test -- 仓库测试用 node:test，未安装 vitest
+import { describe, it } from 'node:test';
 import { incomingWinsPatch } from './clock';
 import { applyPendingOpsToData } from './pendingReplay';
 import { SyncTypes } from './types';

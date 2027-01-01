@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Kind } from '@/utils/discovery';
-import { LoadImage } from '@wuji-tauri/components';
+import LoadImage from '@wuji-tauri/components/components/LoadImage.vue';
 import { mediaKinds } from '@/utils/discovery';
 
 defineProps<{
@@ -13,7 +13,7 @@ defineProps<{
 
 <template>
   <span class="media-cover" aria-hidden="true" :style="{ '--accent': mediaKinds[kind].color }">
-    <LoadImage v-if="src" :src="src" :headers="headers" width="100%" height="100%" fit="cover" lazy-load>
+    <LoadImage v-if="src" :src="src" :headers="headers" width="100%" height="100%" fit="cover" lazy-load reveal-cover>
       <template #error>
         <span class="cover-typeface">{{ title }}</span>
       </template>

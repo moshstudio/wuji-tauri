@@ -1,7 +1,7 @@
 import type { InjectionKey, Ref } from 'vue';
 import type { SearchOutcome } from '@/utils/sourceListRequest';
 import { onMountedOrActivated } from '@vant/use';
-import { computed, onUnmounted, provide, ref } from 'vue';
+import { computed, onDeactivated, onUnmounted, provide, ref, watch } from 'vue';
 import { invalidateHomeRecommend } from '@/utils/homeRecommend';
 import { recordSourceResult } from '@/utils/sourceHealth';
 import { beginListRequest, LIST_REQUEST_CONCURRENCY, searchOutcome } from '@/utils/sourceListRequest';
@@ -128,14 +128,18 @@ export function useSourceSearch<T extends NamedSource>(
   const pending = ref(true);
   const loadError = ref(false);
   let version = 0;
+  let active = false;
+  let sourcesAdded = false;
   async function load(force: boolean) {
     const current = ++version;
+    sourcesAdded = false;
     pending.value = true;
     loadError.value = false;
     try {
       const ready = await waitForSources();
-      if (current !== version || keyword.value)
+      if (current !== version || !active || keyword.value)
         return;
+      sourcesAdded = false;
       if (ready)
         await recommend(force);
       else
@@ -146,8 +150,12 @@ export function useSourceSearch<T extends NamedSource>(
         loadError.value = true;
     }
     finally {
-      if (current === version)
+      if (current === version) {
         pending.value = false;
+        // 推荐请求期间可能又收到云端新增源。等当前批次结束再补齐，避免取消在途请求。
+        if (sourcesAdded && active && !keyword.value)
+          void load(false);
+      }
     }
   }
 
@@ -172,9 +180,27 @@ export function useSourceSearch<T extends NamedSource>(
   const session = createSearchSession(sources, keyword, load, actions);
   provide(searchKey, { ...session, recommendation, reload: () => load(true) });
   onMountedOrActivated(() => {
+    active = true;
     if (!keyword.value)
       void load(false);
   });
-  onUnmounted(session.restore);
+  watch(() => sources.value.map(source => source.item.id), (ids, previous) => {
+    if (!active || keyword.value)
+      return;
+    const known = new Set(previous);
+    if (!ids.some(id => !known.has(id)))
+      return;
+    if (pending.value)
+      sourcesAdded = true;
+    else
+      void load(false);
+  });
+  onDeactivated(() => {
+    active = false;
+  });
+  onUnmounted(() => {
+    active = false;
+    session.restore();
+  });
   return session.search;
 }

@@ -15,7 +15,8 @@ export type CloudSyncReason = 'lifecycle' | 'dirty' | 'manual' | 'retry';
 export type CloudSyncStatus = 'idle' | 'syncing' | 'error';
 
 export const STRUCTURE_DEBOUNCE_MS = 2000;
-export const PROGRESS_DEBOUNCE_MS = 45000;
+export const PROGRESS_DEBOUNCE_MS = 30000;
+export const FOREGROUND_POLL_MS = 180000;
 export const BACKOFF_STEPS_MS = [5000, 30000, 120000];
 
 export function canUseCloudSync(params: {

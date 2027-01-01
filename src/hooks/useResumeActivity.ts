@@ -1,7 +1,8 @@
 import type { Activity } from '@/utils/recentActivity';
 import { showToast } from 'vant';
 import { useRouter } from 'vue-router';
-import { useSubscribeSourceStore } from '@/store';
+import { useSongStore, useSubscribeSourceStore } from '@/store';
+import { useSongActivity } from '@/store/songActivity';
 import { ensureSource } from '@/utils/sourceAccess';
 
 export function useResumeActivity() {
@@ -10,6 +11,12 @@ export function useResumeActivity() {
   return async ({ id, sourceId, chapterId, kind }: Activity) => {
     if (!await subscriptions.waitForLoaded()) {
       showToast('订阅源加载超时，请稍后重试');
+      return;
+    }
+    if (kind === 'song') {
+      const row = useSongActivity().history.find(item => item.song.id === id && item.song.sourceId === sourceId);
+      if (row)
+        await useSongStore().resumeSong(row.song);
       return;
     }
     if (kind === 'video') {

@@ -79,3 +79,33 @@ export function resolveDownloadPlaylist<T extends { id: string; sourceId: string
   const playlist = shelves.find(s => s.playlist.id === id && (s.playlist.sourceId || 'local') === sourceId)?.playlist;
   return { local, playlist };
 }
+
+interface SongIdentity { sourceId: string; id: string; cid?: string }
+interface SongChoice { key: string; title: string }
+
+// 本地歌单可混用不同来源，同曲也可出现多次。保留初次下载的顺序和已分配的文件名。
+export function resolvePlaylistSongs<T extends SongIdentity>(
+  songs: T[],
+  titleFor: (song: T) => string,
+  saved?: string,
+) {
+  const available = new Map<string, T[]>();
+  const keyOf = (song: T) => JSON.stringify([song.sourceId, song.id, song.cid ?? '']);
+  for (const song of songs) {
+    if (!song.id)
+      throw new Error('歌单包含缺少标识的歌曲，请刷新后重试');
+    const key = keyOf(song);
+    const items = available.get(key) ?? [];
+    items.push(song);
+    available.set(key, items);
+  }
+  const choices: SongChoice[] = saved
+    ? JSON.parse(saved)
+    : songs.map(song => ({ key: keyOf(song), title: titleFor(song) }));
+  if (!Array.isArray(choices) || !choices.length || choices.some(c => !c || typeof c.key !== 'string' || typeof c.title !== 'string' || !c.title))
+    throw new Error('歌单为空或快照无效，请重新创建任务');
+  return {
+    snapshot: JSON.stringify(choices),
+    entries: choices.map(({ key, title }) => ({ title, song: available.get(key)?.shift() })),
+  };
+}

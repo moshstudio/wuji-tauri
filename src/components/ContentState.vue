@@ -4,7 +4,7 @@ defineEmits<{ action: [] }>();
 </script>
 
 <template>
-  <section class="flex flex-col items-center gap-3 px-5 py-10 sm:py-14 text-center text-[--van-text-color-2]" role="status">
+  <section class="media-state flex flex-col items-center gap-3 px-5 py-10 sm:py-14 text-center text-[--van-text-color-2]" role="status">
     <van-loading v-if="loading" size="26" />
     <slot v-else name="icon">
       <van-icon :name="icon || (error ? 'warning-o' : 'search')" size="30" :color="error ? 'var(--van-warning-color)' : 'var(--van-text-color-3)'" />

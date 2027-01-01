@@ -15,7 +15,7 @@ const mode = computed(() => modes[player.playMode] || modes[SongPlayMode.list]);
 
 <template>
   <button :aria-label="mode.label" :title="mode.label" @click="player.playMode = mode.next">
-    <Transition name="song-icon">
+    <Transition name="media-icon">
       <svg :key="player.playMode" aria-hidden="true" :width="label ? 16 : 21" :height="label ? 16 : 21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path v-if="player.playMode === SongPlayMode.random" d="M3 6h2c6 0 7 12 14 12h2m-3-3 3 3-3 3M3 18h2c2 0 3-1 5-3m4-6c2-2 3-3 5-3h2m-3-3 3 3-3 3" />
         <template v-else>

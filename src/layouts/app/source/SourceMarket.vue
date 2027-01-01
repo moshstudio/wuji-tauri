@@ -33,11 +33,17 @@ const searchValue = defineModel<string>('searchValue', { default: '' });
 const isFreshing = defineModel<boolean>('isFreshing', { default: false });
 const category = defineModel<string>('category', { required: true });
 const importState = defineModel<MarketQuery['state']>('importState', { required: true });
-const filtered = computed(() => {
-  const data = props.source?.data || [];
-  if (props.source?.supportsFilters)
-    return data;
-  return filterMarketPage(data, searchValue.value, category.value, importState.value, props.isImported);
+// 输入防抖和请求期间保留上次完成的结果。旧版服务的本地筛选也在返回后再应用。
+const results = computed<{ items: MarketSource[]; resetOn: string } | undefined>((previous) => {
+  if (!props.source || props.failed)
+    return;
+  if (props.pending)
+    return previous;
+  const { data, supportsFilters, page } = props.source;
+  return {
+    items: supportsFilters ? data : filterMarketPage(data, searchValue.value, category.value, importState.value, props.isImported),
+    resetOn: JSON.stringify([category.value, importState.value, searchValue.value, sortType.value, page]),
+  };
 });
 
 const hasFilters = computed(() => !!(category.value || importState.value !== 'all' || searchValue.value));
@@ -52,7 +58,7 @@ function resetFilters() {
 <template>
   <ManagementPage
     v-remember-scroll="'.overflow-y-auto'" title="订阅源市场" right-text="我的"
-    :reset-on="JSON.stringify([category, importState, searchValue, sortType, source?.page])"
+    :reset-on="results?.resetOn"
     @action="router.push({ name: 'SourceMy' })"
   >
     <template #tools>
@@ -69,23 +75,27 @@ function resetFilters() {
       </div>
     </template>
     <AppPullRefresh v-model="isFreshing" class="min-h-[55vh] pb-16" @refresh="toPage(1, true)">
-      <div v-if="!pending && !failed && source" class="mb-2 flex flex-wrap items-center gap-2 text-xs text-[--van-text-color-2]">
-        <span class="media-count mr-auto" role="status">{{ source.supportsFilters ? `共 ${source.total} 个订阅包` : `仅筛选本页 · 匹配 ${filtered.length} / ${source.data.length}` }}</span>
-        <button v-if="hasFilters" class="media-action" @click="resetFilters">
+      <div v-if="results && source" class="mb-2 flex min-h-10 items-center gap-2 text-xs text-[--van-text-color-2]">
+        <span class="media-count min-w-0 flex-1 leading-4" role="status">
+          <template v-if="pending && results.items.length">正在更新…</template>
+          <template v-else-if="source.supportsFilters">共 {{ source.total }} 个订阅包</template>
+          <template v-else>仅筛选本页 <span class="inline-block">匹配 {{ results.items.length }} / {{ source.data.length }}</span></template>
+        </span>
+        <button v-if="hasFilters" class="media-action shrink-0" @click="resetFilters">
           清除筛选
         </button>
-        <MPagination v-if="source.totalPages > 1" :page-no="source.page" :page-count="source.totalPages" :to-page="page => toPage(page)" />
+        <MPagination v-if="source.totalPages > 1" class="shrink-0" :inert="pending" :page-no="source.page" :page-count="source.totalPages" :to-page="page => toPage(page)" />
       </div>
-      <ContentState v-if="pending" title="正在查询订阅包" loading />
+      <ContentState v-if="pending && !results?.items.length" title="正在查询订阅包" loading />
       <ContentState v-else-if="failed" title="订阅包加载失败" error action="重新加载" @action="retry" />
       <ContentState
-        v-else-if="!filtered.length" :title="hasFilters ? '没有匹配的订阅包' : '暂无订阅包'"
+        v-else-if="!results?.items.length" :title="hasFilters ? '没有匹配的订阅包' : '暂无订阅包'"
         :hint="source && !source.supportsFilters && source.totalPages > 1 ? '当前服务只支持本页筛选，可尝试翻页。' : undefined"
         :action="hasFilters ? '清除筛选' : ''" @action="resetFilters"
       />
-      <div v-else class="packages">
+      <div v-else class="packages media-reveal" :inert="pending" :aria-busy="pending">
         <MarketSourceCard
-          v-for="s in filtered" :key="s._id" :source="s"
+          v-for="s in results.items" :key="s._id" :source="s"
           :is-imported="isImported(s)" :importing="importing.has(s._id)" :on-import="onImport"
           :click="showDetail" :permission-text="permissionText" :permission-style="permissionStyle" :on-like="onLike"
         />
@@ -97,6 +107,11 @@ function resetFilters() {
 <style scoped>
 .filters { display:grid; grid-template-columns:minmax(0, 440px) 104px 104px 36px; gap:var(--media-space); margin-top:var(--media-space); }
 .packages { display:grid; column-gap: 36px; grid-template-columns:repeat(auto-fill,minmax(min(100%, 340px),1fr)); }
+.packages[inert] { opacity: .55; pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .packages { transition: opacity 180ms ease-out; }
+  .packages[inert] { transition-delay: 100ms; }
+}
 @media (max-width: 570px) {
   .filters { grid-template-columns:minmax(0,1fr) minmax(0,1fr) 36px; }
   .filters :deep(.van-search) { grid-column:1 / -1; max-width:none; }

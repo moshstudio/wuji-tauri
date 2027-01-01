@@ -23,6 +23,14 @@ export function isMarketSourceUnavailableMessage(message: string): boolean {
   return /已被封禁|未公开|无法更新/.test(message);
 }
 
+export function marketFailureReason(status?: number, message?: string) {
+  if (status === 429)
+    return '请求过于频繁（429），请稍后再试';
+  if (status === 0)
+    return '无法连接服务器';
+  return message || (status ? `HTTP ${status}` : '请求已取消');
+}
+
 export function formatSubscribeSourcesUpdateNotify(input: {
   updatingOne: boolean;
   failed: string[];
@@ -71,7 +79,7 @@ export function reconcileSourceList(current: Source[], items: SubscribeItem[]) {
     const { id } = source.item;
     const item = pending.get(id);
     if (!item) {
-      if (id.includes('test'))
+      if (source.item.code === 'test')
         next.push(source);
       else
         removed.push(id);

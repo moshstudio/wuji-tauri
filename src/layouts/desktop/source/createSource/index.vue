@@ -660,78 +660,82 @@ async function handleSaveMarket(data: { id: string; name: string }) {
         />
       </div>
       <Guide v-model:show="showGuide" :content="guideContent" />
-      <div
-        v-if="showPreview"
-        class="flex h-full w-[25%] flex-shrink-0 flex-col overflow-hidden border-l border-[--van-border-color] text-[--van-text-color]"
-      >
+      <Transition name="media-side">
         <div
-          class="flex h-[40px] flex-shrink-0 items-center justify-between border-b border-[--van-border-color] px-2 text-[--van-text-color]"
-        >
-          <div class="media-title">
-            运行结果
-          </div>
-          <van-icon
-            name="cross"
-            class="van-haptics-feedback p-2"
-            @click="() => (showPreview = false)"
-          />
-        </div>
-        <div class="flex h-full w-full flex-grow flex-col overflow-auto">
-          <keep-alive>
-            <component
-              :is="previewPage"
-              ref="previewComponentRef"
-              :content="showingContent"
-              :update-result="updatePreviewResult"
-              :log="logFunction"
-              :close="() => (showPreview = false)"
-              class="code-preview-page"
-            />
-          </keep-alive>
-        </div>
-        <div
-          v-if="logs.length"
-          class="flex items-center justify-between p-1 text-xs"
-        >
-          <div>日志</div>
-          <van-icon
-            name="delete"
-            class="van-haptics-feedback"
-            @click="
-              () => {
-                logs.length = 0;
-              }
-            "
-          />
-        </div>
-        <div
-          v-if="logs.length"
-          class="log-area not-mobile-scrollbar h-[40%] flex-shrink-0 overflow-auto p-1 text-xs"
+          v-if="showPreview"
+          class="flex h-full w-[25%] flex-shrink-0 flex-col overflow-hidden border-l border-[--van-border-color] text-[--van-text-color]"
         >
           <div
-            v-for="log in logs"
-            :key="log.id"
-            class="log-item border-1 border"
+            class="flex h-[40px] flex-shrink-0 items-center justify-between border-b border-[--van-border-color] px-2 text-[--van-text-color]"
           >
-            <div class="flex items-center gap-2">
-              <div class="text-[var(--van-text-color-2)]">
-                {{ format(log.time, 'HH:mm:ss') }}
-              </div>
-              <Icon
-                icon="solar:copy-line-duotone"
-                width="10"
-                height="10"
-                class="van-haptics-feedback"
-                @click="() => copyText(log.message)"
-              />
+            <div class="media-title">
+              运行结果
             </div>
-
-            <div class="h-full w-full break-all p-1 pl-2">
-              {{ log.message }}
-            </div>
+            <van-icon
+              name="cross"
+              class="van-haptics-feedback p-2"
+              @click="() => (showPreview = false)"
+            />
           </div>
+          <div class="flex h-full w-full flex-grow flex-col overflow-auto">
+            <keep-alive>
+              <component
+                :is="previewPage"
+                ref="previewComponentRef"
+                :content="showingContent"
+                :update-result="updatePreviewResult"
+                :log="logFunction"
+                :close="() => (showPreview = false)"
+                class="code-preview-page"
+              />
+            </keep-alive>
+          </div>
+          <Transition name="logs">
+            <div v-if="logs.length" class="preview-logs flex shrink-0 flex-col overflow-hidden">
+              <div
+                class="flex items-center justify-between p-1 text-xs"
+              >
+                <div>日志</div>
+                <van-icon
+                  name="delete"
+                  class="van-haptics-feedback"
+                  @click="
+                    () => {
+                      logs.length = 0;
+                    }
+                  "
+                />
+              </div>
+              <div
+                class="log-area not-mobile-scrollbar min-h-0 flex-1 overflow-auto p-1 text-xs"
+              >
+                <div
+                  v-for="log in logs"
+                  :key="log.id"
+                  class="log-item border-1 border"
+                >
+                  <div class="flex items-center gap-2">
+                    <div class="text-[var(--van-text-color-2)]">
+                      {{ format(log.time, 'HH:mm:ss') }}
+                    </div>
+                    <Icon
+                      icon="solar:copy-line-duotone"
+                      width="10"
+                      height="10"
+                      class="van-haptics-feedback"
+                      @click="() => copyText(log.message)"
+                    />
+                  </div>
+
+                  <div class="h-full w-full break-all p-1 pl-2">
+                    {{ log.message }}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </Transition>
         </div>
-      </div>
+      </Transition>
     </div>
 
     <van-action-sheet
@@ -825,5 +829,10 @@ async function handleSaveMarket(data: { id: string; name: string }) {
     height: 100%;
     min-height: 0;
   }
+}
+.preview-logs { height: 40%; }
+@media (prefers-reduced-motion: no-preference) {
+  .logs-enter-active, .logs-leave-active { transition: opacity 160ms, height 220ms var(--motion-ease); }
+  .logs-enter-from, .logs-leave-to { height: 0; opacity: 0; }
 }
 </style>

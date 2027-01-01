@@ -11,13 +11,12 @@ use serde::{Deserialize, Serialize};
 use tauri::{
     ipc::{Channel, CommandScope, GlobalScope},
     path::BaseDirectory,
-    Manager, ResourceId, ResourceTable, Runtime, State, Webview,
+    Manager, ResourceId, ResourceTable, Runtime, Webview,
 };
 use tokio::sync::oneshot::{channel, Receiver, Sender};
 
-use crate::fetch_plugin::{scope::Entry, Error, Http, Result};
+use crate::fetch_plugin::{scope::Entry, Error, Result};
 
-const HTTP_USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"),);
 pub const STATIC_CHROME_AGENTS: &'static [&'static str; 20] = &[
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/112.0.0.0 Safari/537.36",
@@ -259,13 +258,6 @@ fn build_request(
                 }
             }
 
-            // #[cfg(feature = "cookies")]
-            // {
-            //     builder = builder.cookie_provider(state.cookies_jar.clone());
-            // }
-            // builder = builder.cookie_provider(state.cookies_jar.clone());
-            // 暂不使用cookie保存
-
             // 仅共享默认连接配置，请求头与代理、证书策略保持隔离。
             static DEFAULT_CLIENT: once_cell::sync::OnceCell<reqwest::Client> =
                 once_cell::sync::OnceCell::new();
@@ -316,24 +308,6 @@ fn build_request(
             request = request.headers(headers);
             Ok(request)
         }
-        "data" => {
-            // let data_url =
-            //     data_url::DataUrl::process(url.as_str()).map_err(|_| Error::DataUrlError)?;
-            // let (body, _) = data_url
-            //     .decode_to_vec()
-            //     .map_err(|_| Error::DataUrlDecodeError)?;
-
-            // let response = http::Response::builder()
-            //     .status(StatusCode::OK)
-            //     .header(header::CONTENT_TYPE, data_url.mime_type().to_string())
-            //     .body(reqwest::Body::from(body))?;
-
-            // let fut = async move { Ok(reqwest::Response::from(response)) };
-            // let mut resources_table = webview.resources_table();
-            // let rid = resources_table.add_request(Box::pin(fut));
-            // Ok(rid)
-            Err(Error::SchemeNotSupport(scheme.to_string()))
-        }
         _ => Err(Error::SchemeNotSupport(scheme.to_string())),
     }
 }
@@ -341,7 +315,6 @@ fn build_request(
 #[tauri::command]
 pub async fn fetch<R: Runtime>(
     webview: Webview<R>,
-    _state: State<'_, Http>,
     client_config: ClientConfig,
     _command_scope: CommandScope<Entry>,
     _global_scope: GlobalScope<Entry>,
@@ -455,7 +428,6 @@ fn _is_unsafe_header(header: &HeaderName) -> bool {
 #[tauri::command]
 pub async fn fetch_and_save<R: Runtime>(
     webview: Webview<R>,
-    _state: State<'_, Http>,
     client_config_with_save: ClientConfigWithSave,
     _command_scope: CommandScope<Entry>,
     _global_scope: GlobalScope<Entry>,

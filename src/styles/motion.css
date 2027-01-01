@@ -1,0 +1,62 @@
+:root {
+  --motion-ease: cubic-bezier(.22, .75, .25, 1);
+}
+
+.media-float-leave-active, .media-rows-leave-active, .media-side-leave-active {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .media-float-enter-active, .media-float-leave-active {
+    transition: opacity 150ms ease, translate 180ms var(--motion-ease);
+  }
+  .media-float-enter-from, .media-float-leave-to {
+    opacity: 0;
+    translate: 0 var(--float-offset, -7px);
+  }
+  .media-rows-move { transition: transform 220ms var(--motion-ease); }
+  .media-rows-leave-active { transition: opacity 140ms, transform 160ms ease; }
+  .media-rows-leave-to { opacity: 0; transform: translateX(-10px); }
+  .media-side-enter-active, .media-side-leave-active {
+    transition: width 240ms var(--motion-ease), opacity 180ms;
+  }
+  .media-side-enter-from, .media-side-leave-to { width: 0 !important; opacity: 0; }
+  .media-tab[aria-pressed="true"]::after { animation: tab-slide 220ms var(--motion-ease); }
+  @keyframes tab-slide { from { transform: translateX(var(--tab-offset, 0px)); } }
+
+  .media-reveal, .media-grid, .media-state { animation: media-reveal 180ms ease-out; }
+  @keyframes media-reveal { from { opacity: 0; } }
+
+  :where(.media-action, .media-tool, .media-tab, .chapter, .episodes button, .shelf-card,
+      .media-card, .van-tabbar-item, .van-sidebar-item, .toolbar button, .media-action .van-icon) {
+    transition: color 150ms, background-color 150ms, border-color 150ms;
+  }
+  .media-action:enabled:active, .media-tool:enabled:active { scale: .95; }
+  button:where(.media-action, .media-tool) {
+    transition: color 150ms, background-color 150ms, scale 110ms ease-out;
+  }
+  .van-tabbar-item--active .van-icon, .van-sidebar-item--select .van-icon {
+    animation: media-choice 180ms var(--motion-ease);
+  }
+  @keyframes media-choice { from { scale: .82; opacity: .65; } }
+  .media-press-enter-active, .media-press-leave-active { transition: opacity 130ms, scale 160ms var(--motion-ease); }
+  .media-press-enter-from, .media-press-leave-to { opacity: 0; scale: .7; }
+  .media-press-leave-active { pointer-events: none; }
+
+  /* 支持原生详情过渡的 WebView 允许按内容高度展开，旧版仍使用原生行为。 */
+  .media-page details::details-content, [role="status"] details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: hidden;
+    height: 0;
+    opacity: 0;
+    transition: height 200ms var(--motion-ease), opacity 150ms, content-visibility 200ms allow-discrete;
+  }
+  .media-page details[open]::details-content, [role="status"] details[open]::details-content { height: auto; opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media-sheet.van-popup, .viewer.van-popup, .van-overlay.van-fade-enter-active, .van-overlay.van-fade-leave-active {
+    transition: none;
+    animation: none;
+  }
+}

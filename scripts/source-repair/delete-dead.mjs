@@ -1,14 +1,15 @@
+import { existsSync } from 'node:fs';
 /**
  * 删除 delete-candidates.json 中的失效 source-content。
  * 默认 dry-run；加 --execute 才真正 DELETE。
  */
 import { readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-import { extractAccessToken } from './lib/token.mjs';
 import { apiDelete } from './lib/api.mjs';
+import { extractAccessToken } from './lib/token.mjs';
 
 const RUN_DATE = process.env.SOURCE_REPAIR_DATE || '2026-11-26';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -24,7 +25,8 @@ async function main() {
   }
   const { candidates } = JSON.parse(await readFile(CANDIDATES_PATH, 'utf8'));
   const token = await extractAccessToken();
-  if (!token) throw new Error('无 accessToken');
+  if (!token)
+    throw new Error('无 accessToken');
 
   console.log(
     execute
@@ -51,7 +53,8 @@ async function main() {
       await apiDelete(`source-content/${item.contentId}`, token);
       entry.status = 'ok';
       console.log(`  OK deleted ${item.sourceName}/${item.contentName}`);
-    } catch (err) {
+    }
+    catch (err) {
       entry.status = 'error';
       entry.error = err instanceof Error ? err.message : String(err);
       console.error(`  FAIL ${item.sourceName}/${item.contentName}: ${entry.error}`);

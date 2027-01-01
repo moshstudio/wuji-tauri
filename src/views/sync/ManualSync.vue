@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import type { SyncDownloadRecord, SyncTypes } from '@wuji-tauri/sync';
+import type { CloudSyncOp, SyncDownloadRecord, SyncTypes } from '@wuji-tauri/sync';
 import { onMountedOrActivated } from '@vant/use';
 import { SYNC_TYPE_LABELS, syncUserIdOf } from '@wuji-tauri/sync';
 import { showConfirmDialog, showFailToast, showSuccessToast, showToast } from 'vant';
 import { computed, ref, shallowRef, watch } from 'vue';
 import ManagementPage from '@/components/ManagementPage.vue';
 import { useCloudSyncScheduler, useServerStore } from '@/store';
-import { runApplyingRemote } from '@/store/cloudSyncOps';
+import { discardReplacedOps, runApplyingRemote, snapshotPendingOps } from '@/store/cloudSyncOps';
 import { createKVStore } from '@/store/utils';
 import { bytesToSize, estimateJsonSize } from '@/utils';
 import { getTypeData, persistType } from '@/utils/cloudSyncApply';
-import { manualPlan, manualTypes, prepareDownload, prepareUpload, uploadLimit } from '@/utils/manualSync';
+import { defaultManualTypes, manualPlan, manualTypes, manualUploadData, prepareDownload, prepareUpload, syncDescriptions, syncGroups, uploadLimit } from '@/utils/manualSync';
 import { showVipDialog } from '@/utils/vip';
 
 interface Backup { savedAt: number; records: SyncDownloadRecord[] }
@@ -19,7 +19,7 @@ const server = useServerStore();
 const scheduler = useCloudSyncScheduler();
 const { storage } = createKVStore();
 const userId = computed(() => syncUserIdOf(server.userInfo));
-const selected = ref([...manualTypes]);
+const selected = ref<SyncTypes[]>([...defaultManualTypes]);
 const incremental = ref(true);
 const busy = ref(false);
 const sizes = ref<Partial<Record<SyncTypes, number>>>({});
@@ -40,6 +40,7 @@ const target = computed(() => props.upload ? '云端' : '本地');
 
 watch(userId, async (id) => {
   incremental.value = true;
+  selected.value = [...defaultManualTypes];
   backup.value = undefined;
   if (!id || props.upload)
     return;
@@ -60,37 +61,49 @@ onMountedOrActivated(async () => {
   sizes.value = {};
   if (await scheduler.waitForLocalStores()) {
     for (const type of manualTypes)
-      sizes.value[type] = estimateJsonSize(getTypeData(type));
+      sizes.value[type] = estimateJsonSize(manualUploadData(type, getTypeData(type)));
     ready.value = true;
   }
 });
 
-async function applyDownload(records: SyncDownloadRecord[], plan: ReturnType<typeof manualPlan>, check: () => void) {
+async function applyDownload(records: SyncDownloadRecord[], plan: ReturnType<typeof manualPlan>, check: () => void, pending: CloudSyncOp[]) {
   const changes = prepareDownload(records, plan, type => getTypeData(type, true));
   if (!changes.size) {
     showToast('没有可下载的数据');
     return;
   }
+  const replaced = pending.filter(op => changes.has(op.type));
+  const checkUnchanged = () => {
+    check();
+    const current = snapshotPendingOps().filter(op => changes.has(op.type));
+    if (current.length !== replaced.length || current.some((op, i) => op.clientMutationId !== replaced[i].clientMutationId))
+      throw new Error('操作期间发生了本地修改，已停止下载，请重试');
+  };
+  checkUnchanged();
   const before: Backup = {
     savedAt: Date.now(),
     records: [...changes.keys()].map(type => ({ type, data: JSON.stringify(getTypeData(type, true)) })),
   };
   await storage.setItem(backupKey.value, JSON.stringify(before));
   await storage.flush();
-  check();
+  checkUnchanged();
   backup.value = before;
   await runApplyingRemote(async () => {
     const applied = new Set<SyncTypes>();
     try {
       for (const [type, data] of changes) {
-        check();
+        checkUnchanged();
         applied.add(type);
         await persistType(type, data, true);
       }
+      checkUnchanged();
+      if (!plan.incremental)
+        discardReplacedOps(replaced, applied);
     }
     catch (error) {
       check();
       for (const row of before.records) {
+        check();
         if (applied.has(row.type as SyncTypes))
           await persistType(row.type as SyncTypes, JSON.parse(row.data), true);
       }
@@ -121,10 +134,15 @@ async function submit(restore = false) {
     if (restore && !saved)
       throw new Error('找不到本地备份');
     const plan = manualPlan(saved ? saved.map(r => r.type as SyncTypes) : selected.value, !restore && incremental.value);
+    const pending = snapshotPendingOps();
+    const pendingCount = pending.filter(op => plan.types.includes(op.type)).length;
     if (!plan.incremental) {
+      const warning = props.upload
+        ? '云端独有的内容可能丢失。'
+        : `替换前会备份当前本地数据。${pendingCount ? `所选类别有 ${pendingCount} 条待上传操作，实际替换的类别将放弃这些修改。` : ''}`;
       const confirmed = await showConfirmDialog({
         title: restore ? '恢复本地备份' : `确认覆盖${target.value}数据？`,
-        message: `将替换${target.value}的${plan.types.map(t => SYNC_TYPE_LABELS[t]).join('、')}。${props.upload ? '云端独有的内容可能丢失。' : '替换前会备份当前本地数据。'}`,
+        message: `将替换${target.value}的${plan.types.map(t => SYNC_TYPE_LABELS[t]).join('、')}。${warning}`,
         confirmButtonText: restore ? '确认恢复' : '确认覆盖',
         confirmButtonColor: 'var(--van-danger-color)',
       }).catch(() => 'cancel');
@@ -146,7 +164,7 @@ async function submit(restore = false) {
       const result = saved || await server.syncFromServer(plan.types);
       check();
       if (result)
-        await applyDownload(result, plan, check);
+        await applyDownload(result, plan, check, pending);
     }
   }
   catch (error) {
@@ -188,14 +206,19 @@ async function submit(restore = false) {
             同步内容 <span class="ml-1 media-count">{{ selected.length }} / {{ manualTypes.length }}</span>
             <span v-if="upload && ready" class="ml-2 media-count">{{ bytesToSize(total) }}</span>
           </h2>
-          <button class="media-action" :disabled="busy" @click="selected = allSelected ? [] : [...manualTypes]">
-            {{ allSelected ? '取消全选' : '全选' }}
-          </button>
+          <div class="flex gap-1">
+            <button class="media-action" :disabled="busy || allSelected" @click="selected = [...manualTypes]">
+              全选
+            </button>
+            <button class="media-action" :disabled="busy || !selected.length" @click="selected = []">
+              清空选择
+            </button>
+          </div>
         </div>
         <van-checkbox-group v-model="selected" :disabled="busy">
-          <van-cell-group class="type-list">
+          <van-cell-group v-for="group in syncGroups" :key="group.title" :title="group.title" class="type-list">
             <van-cell
-              v-for="type in manualTypes" :key="type" :clickable="!busy" :title="SYNC_TYPE_LABELS[type]"
+              v-for="type in group.types" :key="type" :label="syncDescriptions[type]" :clickable="!busy" :title="SYNC_TYPE_LABELS[type]"
               :value="upload && sizes[type] != null ? bytesToSize(sizes[type]!) : ''" @click="toggle(type)"
             >
               <template #right-icon>
@@ -205,6 +228,9 @@ async function submit(restore = false) {
           </van-cell-group>
         </van-checkbox-group>
       </section>
+      <p class="px-1 text-xs leading-5 text-[--van-text-color-2]">
+        历史、音乐播放进度和队列默认不选。下载后可在首页点「接着听」，不会自动播放。
+      </p>
       <p v-if="tooLarge" role="alert" class="px-1 text-sm text-[--van-danger-color]">
         所选数据需小于 10 MB，请减少同步类型。
       </p>

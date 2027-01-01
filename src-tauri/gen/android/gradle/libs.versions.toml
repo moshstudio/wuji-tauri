@@ -1,5 +1,5 @@
 [versions]
-agp = "8.0.2"
+agp = "8.13.2"
 appcompatVersion = "1.7.0"
 constraintlayoutVersion = "2.1.4"
 multidexVersion = "1.0.3"

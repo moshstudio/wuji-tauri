@@ -18,7 +18,7 @@ export interface HotItem {
   updateTime: string;
   fromCache: boolean;
   data: Array<{
-    id: number;
+    id: number | string;
     title: string;
     desc?: string;
     cover?: string;
@@ -30,76 +30,62 @@ export interface HotItem {
   }>;
 }
 
+export const hotSources = [
+  { id: 'zhihu', title: '知乎' },
+  { id: 'juejin', title: '掘金' },
+  { id: '36kr', title: '36氪' },
+  { id: 'qq-news', title: '腾讯新闻' },
+  { id: 'thepaper', title: '澎湃新闻' },
+  { id: 'netease-news', title: '网易新闻' },
+  { id: 'toutiao', title: '今日头条' },
+  { id: 'ithome', title: 'IT之家' },
+  { id: 'bilibili', title: '哔哩哔哩' },
+  { id: 'douyin', title: '抖音' },
+  { id: 'weibo', title: '微博' },
+  { id: 'baidu', title: '百度' },
+  { id: 'sspai', title: '少数派' },
+  { id: 'tieba', title: '百度贴吧' },
+  { id: 'zhihu-daily', title: '知乎日报' },
+  { id: 'hellogithub', title: 'HelloGitHub' },
+  { id: 'jianshu', title: '简书' },
+  { id: 'weread', title: '微信读书' },
+  { id: 'ngabbs', title: 'NGA' },
+  { id: 'genshin', title: '原神' },
+  { id: 'starrail', title: '星穹铁道' },
+  { id: 'lol', title: '英雄联盟' },
+] as const;
+
+export type HotSource = typeof hotSources[number]['id'];
+
+export async function fetchHotSource(source: HotSource, refresh = false): Promise<HotItem> {
+  const url = `http://47.103.115.255:6688/${source}?cache=${!refresh}`;
+  const res = await fetch(url);
+  if (!res.ok)
+    throw new Error(`热点请求失败 (${res.status})`);
+  const board: HotItem = await res.json();
+  if (board?.code !== 200 || !Array.isArray(board.data))
+    throw new Error('热点数据格式错误');
+
+  const seen = new Set<string>();
+  const proxyCover = ['ithome', 'bilibili', 'thepaper', 'tieba', 'jianshu'].includes(source);
+  board.data = board.data.filter((item) => {
+    if (typeof item?.title !== 'string' || !item.title.trim() || !/^https?:\/\//i.test(item.url) || seen.has(item.url))
+      return false;
+    seen.add(item.url);
+    return true;
+  });
+  for (const item of board.data) {
+    if (source === 'sspai')
+      item.cover = undefined;
+    else if (item.cover && proxyCover)
+      item.cover = `https://images.weserv.nl/?url=${encodeURIComponent(item.cover)}`;
+  }
+  return board;
+}
+
 export async function fetchHotApi(): Promise<HotItem[]> {
-  const baseUrl = 'http://47.103.115.255:6688/';
-
-  const types = [
-    'zhihu',
-    'juejin',
-    '36kr',
-    'qq-news',
-    'thepaper',
-    'netease-news',
-    'toutiao',
-    'ithome',
-    'bilibili',
-    'douyin',
-    'weibo',
-    'baidu',
-    'sspai',
-    'tieba',
-    'zhihu-daily',
-    'hellogithub',
-    'jianshu',
-    // 'douban-movie',
-    // 'douban-group',
-    'weread',
-    'ngabbs',
-    'genshin',
-    'starrail',
-    'lol',
-  ];
-  const result: (HotItem | null)[] = await Promise.all(
-    types.map(async (type) => {
-      const url = `${baseUrl}${type}?cache=true`;
-      try {
-        const res = await fetch(url, { verify: false });
-        const data = await res.json();
-        if (type === 'sspai') {
-          data.data.forEach((item: any) => {
-            if (item.cover) {
-              item.cover = undefined;
-            }
-          });
-        }
-
-        if (
-          [
-            'sspai',
-            'ithome',
-            'bilibili',
-            'thepaper',
-            'tieba',
-            'jianshu',
-          ].includes(type)
-        ) {
-          data.data.forEach((item: any) => {
-            if (item.cover) {
-              item.cover = `https://images.weserv.nl/?url=${encodeURIComponent(
-                item.cover,
-              )}`;
-            }
-          });
-        }
-        return data;
-      }
-      catch (error) {
-        console.log(`hot api error: ${url}`);
-        return null;
-      }
-    }),
-  );
-  return result.filter(item => item !== null);
+  const results = await Promise.all(hotSources.map(({ id }) => fetchHotSource(id).catch(() => null)));
+  return results.filter(item => item !== null);
 }
 
 export default fetchHotApi;

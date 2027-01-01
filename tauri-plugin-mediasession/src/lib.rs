@@ -9,6 +9,8 @@ pub use models::*;
 mod desktop;
 #[cfg(mobile)]
 mod mobile;
+#[cfg(windows)]
+mod smtc;
 
 mod commands;
 mod error;
@@ -45,8 +47,18 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             let mediasession = mobile::init(app, api)?;
             #[cfg(desktop)]
             let mediasession = desktop::init(app, api)?;
+            #[cfg(windows)]
+            smtc::set_identity(&app.config().identifier)?;
             app.manage(mediasession);
             Ok(())
+        })
+        .on_window_ready(|_window| {
+            #[cfg(windows)]
+            if _window.label() == "main" {
+                if let Err(error) = smtc::attach(&_window) {
+                    eprintln!("Failed to attach Windows media controls: {error}");
+                }
+            }
         })
         .build()
 }

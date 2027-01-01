@@ -1,10 +1,10 @@
-use m3u8_rs::{AlternativeMediaType, MediaPlaylist, Playlist};
+use m3u8_rs::{AlternativeMediaType, Playlist};
 use reqwest;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use unicase::Ascii;
 use url::Url;
 use urlencoding::{decode, encode};
@@ -19,6 +19,7 @@ const DEFAULT_START_PORT: u16 = 1430;
 const CAST_DEFAULT_START_PORT: u16 = 2430;
 const PORT_SCAN_RANGE: u16 = 100;
 const REQUEST_TIMEOUT_SECS: u64 = 60;
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT_SECS: u64 = 15;
 const MAX_REDIRECT_COUNT: u8 = 10;
 
@@ -243,13 +244,11 @@ fn process_m3u8(m3u8_path: &str, content: &str, headers_part: &str) -> String {
     }
 
     // discontinuity-group 贴片广告过滤；失败或空结果回退原文
-    let clean_content = crate::proxy_plugin::ad_remove::AdRemover::new()
-        .run(content)
-        .unwrap_or_else(|err| {
-            #[cfg(debug_assertions)]
-            println!("[M3U8] AdRemove rollback: {}", err);
-            content.to_string()
-        });
+    let clean_content = crate::proxy_plugin::ad_remove::remove_ads(content).unwrap_or_else(|err| {
+        #[cfg(debug_assertions)]
+        println!("[M3U8] AdRemove rollback: {}", err);
+        content.to_string()
+    });
 
     let mut modified_content = clean_content.clone();
     let base_url = Url::parse(m3u8_path).ok();
@@ -448,6 +447,17 @@ fn remove_hop_headers(
         .collect()
 }
 
+fn is_image_request(headers: &warp::http::HeaderMap) -> bool {
+    if let Some(dest) = headers.get("sec-fetch-dest") {
+        return dest == "image";
+    }
+    // 旧版 WebView 可能不发送 Fetch Metadata。
+    headers
+        .get(warp::http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|accept| accept.starts_with("image/"))
+}
+
 async fn handle_proxy_request(
     headers_part: &str,
     encoded_url: &str,
@@ -456,6 +466,7 @@ async fn handle_proxy_request(
     headers: warp::http::HeaderMap,
     body: warp::hyper::body::Bytes,
 ) -> Result<impl warp::Reply, warp::Rejection> {
+    let image_deadline = is_image_request(&headers).then(|| Instant::now() + IMAGE_TIMEOUT);
     handle_proxy_request_with_redirect(
         headers_part.to_string(),
         encoded_url.to_string(),
@@ -464,6 +475,7 @@ async fn handle_proxy_request(
         headers,
         body,
         0,
+        image_deadline,
     )
     .await
 }
@@ -476,6 +488,7 @@ fn handle_proxy_request_with_redirect(
     headers: warp::http::HeaderMap,
     body: warp::hyper::body::Bytes,
     redirect_count: u8,
+    image_deadline: Option<Instant>,
 ) -> std::pin::Pin<
     Box<
         dyn std::future::Future<
@@ -550,7 +563,7 @@ fn handle_proxy_request_with_redirect(
         let client = get_proxy_http_client();
 
         // Build request
-        let reqwest_request = match client
+        let mut reqwest_request = match client
             .request(convert_to_reqwest_method(&method), &url)
             .headers(header_map)
             .body(body.to_vec())
@@ -566,6 +579,12 @@ fn handle_proxy_request_with_redirect(
                 return Ok(reply.into_response());
             }
         };
+
+        // 图片共用本地代理连接。超时需覆盖重定向和正文，不能只等到响应头。
+        if let Some(deadline) = image_deadline {
+            *reqwest_request.timeout_mut() =
+                Some(deadline.saturating_duration_since(Instant::now()));
+        }
 
         // Execute request with timeout
         let response = match execute_request_with_timeout(client, reqwest_request).await {
@@ -604,6 +623,7 @@ fn handle_proxy_request_with_redirect(
                         warp::http::HeaderMap::new(),
                         warp::hyper::body::Bytes::new(),
                         redirect_count + 1,
+                        image_deadline,
                     )
                     .await;
                 }
@@ -964,6 +984,50 @@ pub(crate) fn get_cast_proxy_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_timeout_excludes_media_streams() {
+        let mut headers = warp::http::HeaderMap::new();
+        headers.insert("accept", "*/*".parse().unwrap());
+        assert!(!is_image_request(&headers));
+        headers.insert("sec-fetch-dest", "image".parse().unwrap());
+        assert!(is_image_request(&headers));
+        headers.insert("sec-fetch-dest", "video".parse().unwrap());
+        assert!(!is_image_request(&headers));
+        headers.remove("sec-fetch-dest");
+        headers.insert("accept", "image/webp,image/*,*/*;q=0.8".parse().unwrap());
+        assert!(is_image_request(&headers));
+    }
+
+    #[tokio::test]
+    async fn image_deadline_stops_a_stalled_body_after_headers() {
+        use warp::hyper::{body::to_bytes, Body};
+
+        let stalled = warp::any().map(|| {
+            let stream = futures_util::stream::pending::<Result<Vec<u8>, Infallible>>();
+            warp::http::Response::new(Body::wrap_stream(stream))
+        });
+        let (addr, server) = warp::serve(stalled).bind_ephemeral(([127, 0, 0, 1], 0));
+        let server = tokio::spawn(server);
+        let response = handle_proxy_request_with_redirect(
+            "_".into(),
+            encode(&format!("http://{addr}/cover")).into_owned(),
+            None,
+            warp::http::Method::GET,
+            warp::http::HeaderMap::new(),
+            Default::default(),
+            0,
+            Some(Instant::now() + Duration::from_secs(1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), 200);
+        let result = tokio::time::timeout(Duration::from_secs(3), to_bytes(response.into_body()))
+            .await
+            .expect("stalled image should release its connection");
+        server.abort();
+        assert!(result.is_err());
+    }
 
     #[test]
     fn encode_decode_preserves_ua_with_comma() {

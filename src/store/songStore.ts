@@ -6,24 +6,32 @@ import type {
 } from '@wuji-tauri/source-extension';
 import type { SongSource } from '@/types';
 import type { Lyric } from '@/utils/lyric';
-import { debounceFilter, useStorageAsync } from '@vueuse/core';
-import { joinSongArtists } from '@wuji-tauri/components';
-import { fetch } from '@wuji-tauri/fetch';
+import { listen } from '@tauri-apps/api/event';
+import { debounceFilter, useEventListener, useStorageAsync } from '@vueuse/core';
+import { joinSongArtists } from '@wuji-tauri/components/components/cards/song/index.ts';
 import { SongPlayMode } from '@wuji-tauri/source-extension/enums';
 import _ from 'lodash';
 import { defineStore } from 'pinia';
-import * as androidMedia from 'tauri-plugin-mediasession-api';
+import * as nativeMedia from 'tauri-plugin-mediasession-api';
 import { showFailToast, showLoadingToast, showToast } from 'vant';
-import { onMounted, onUnmounted, ref, triggerRef, watch } from 'vue';
-import { setInterval, setTimeout } from 'worker-timers';
+import { onMounted, onUnmounted, ref, toRef, triggerRef, watch } from 'vue';
+import { setInterval } from 'worker-timers';
+import songPlaceholder from '@/assets/song-placeholder.png?inline';
+import { usePlaybackLyrics } from '@/hooks/usePlaybackLyrics';
 import { useSongPlayback } from '@/hooks/useSongPlayback';
 import { selectedMedia } from '@/utils/discovery';
 import { getLyric, parseLyric } from '@/utils/lyric';
 import { sameMedia } from '@/utils/shelfIdentity';
 import { getSongCover } from '@/utils/songCover';
+import { songResumePlan } from '@/utils/songResume';
 import { beginListRequest, searchOutcome } from '@/utils/sourceListRequest';
+import { loadProxiedImageDataUrl } from '@/utils/tts/cover';
+import { accountReady } from './accountData';
+import { useCloudSyncScheduler } from './cloudSyncScheduler';
 import { useDisplayStore } from './displayStore';
 import { useExtensionStore } from './extensionStore';
+import { useSettingStore } from './settingStore';
+import { useSongActivity } from './songActivity';
 import { useSongCacheStore } from './songCacheStore';
 import { useTTSStore } from './ttsStore';
 import { createKVStore, tauriAddPluginListener } from './utils';
@@ -147,7 +155,59 @@ export const useSongStore = defineStore('song', () => {
     return task;
   };
 
+  const settings = useSettingStore();
+  const { currentLyrics, lyricsLoading, activeLyricIndex, sessionLyric, ensureCurrentLyrics } = usePlaybackLyrics(
+    playingSong,
+    audioCurrent,
+    isPlaying,
+    toRef(settings, 'songSessionLyrics'),
+    getSongLyric,
+  );
+
   const playback = useSongPlayback(playingSong, songSources, audioRef);
+  const activity = useSongActivity();
+  let recording = false;
+  let recordedAt = 0;
+
+  function savePosition(flush = false, started = false) {
+    const audio = audioRef.value;
+    if (!recording || !audio || !playingSong.value || !settings.recordHistory || !accountReady.value)
+      return;
+    recordedAt = Date.now();
+    activity.record(playingSong.value, playingPlaylist.value, audio.ended ? 0 : audio.currentTime, started);
+    if (flush)
+      void useCloudSyncScheduler().flushNow();
+  }
+
+  watch(accountReady, (ready) => {
+    if (ready)
+      return;
+    recording = false;
+    ++playRequest;
+    playback.cancel();
+    preparingSong.value = false;
+    audioRef.value?.pause();
+    audioRef.value?.removeAttribute('src');
+    audioRef.value?.load();
+    // 旧播放器键是设备级的。退出账号时不能让下一账号继续提交前一账号的队列。
+    playlist.value = [];
+    playingPlaylist.value = [];
+    playingSong.value = null;
+    audioDuration.value = 0;
+    audioCurrent.value = 0;
+  }, { flush: 'sync' });
+  useEventListener(document, 'visibilitychange', () => {
+    if (document.hidden && isPlaying.value)
+      savePosition(true);
+  }, { capture: true });
+  useEventListener(window, 'pagehide', () => {
+    if (isPlaying.value)
+      savePosition(true);
+  }, { capture: true });
+  watch(playingPlaylist, () => {
+    if (recording)
+      savePosition();
+  });
 
   async function switchPlaybackSource(song: SongInfo) {
     const ticket = ++playRequest;
@@ -164,6 +224,8 @@ export const useSongStore = defineStore('song', () => {
         return false;
       }
       consecutivePlayFailures.value = 0;
+      recording = true;
+      savePosition(false, true);
       return true;
     }
     catch {
@@ -202,6 +264,12 @@ export const useSongStore = defineStore('song', () => {
         });
         audioRef.value.addEventListener('pause', () => {
           isPlaying.value = false;
+          if (!preparingSong.value && audioRef.value?.paused)
+            savePosition(true);
+        });
+        audioRef.value.addEventListener('seeked', () => {
+          if (!preparingSong.value)
+            savePosition();
         });
         audioRef.value.addEventListener('loadedmetadata', () => {
           audioDuration.value = audioRef.value!.duration;
@@ -211,6 +279,8 @@ export const useSongStore = defineStore('song', () => {
         });
         audioRef.value.addEventListener('timeupdate', () => {
           audioCurrent.value = audioRef.value!.currentTime;
+          if (!audioRef.value!.paused && !preparingSong.value && Date.now() - recordedAt >= 5000)
+            savePosition();
         });
         audioRef.value.addEventListener('ended', () => {
           if (useTTSStore().isReading)
@@ -261,6 +331,11 @@ export const useSongStore = defineStore('song', () => {
       if (!isAutoJump) {
         consecutivePlayFailures.value = 0;
       }
+      if (!sameMedia(firstSong, playingSong.value)) {
+        if (isPlaying.value)
+          savePosition(true);
+        recording = false;
+      }
       if (list !== playlist.value) {
         playlist.value = list;
         if (playMode.value === SongPlayMode.random) {
@@ -285,12 +360,16 @@ export const useSongStore = defineStore('song', () => {
       await this.onPlay();
     }
 
-    async onPlay() {
+    async onPlay(resumeAt?: number) {
       const ticket = ++playRequest;
       playback.cancel();
       preparingSong.value = true;
       try {
-        await this.startPlayback(ticket);
+        await this.startPlayback(ticket, resumeAt);
+        if (ticket === playRequest && audioRef.value && !audioRef.value.paused) {
+          recording = true;
+          savePosition(false, true);
+        }
       }
       catch {
         if (ticket === playRequest)
@@ -302,11 +381,11 @@ export const useSongStore = defineStore('song', () => {
       }
     }
 
-    private async startPlayback(ticket: number) {
+    private async startPlayback(ticket: number, resumeAt?: number) {
       const ttsStore = useTTSStore();
       if (ttsStore.isReading)
         ttsStore.stop();
-      if (!audioRef.value)
+      if (!audioRef.value || !playingSong.value)
         return;
       if (!playingSong.value.picUrl) {
         // 获取封面
@@ -318,14 +397,12 @@ export const useSongStore = defineStore('song', () => {
         await audioRef.value.play();
         return;
       }
-      const result = await playback.start();
+      const result = await playback.start(undefined, resumeAt);
       if (ticket !== playRequest || result === 'cancelled')
         return;
       const song = playingSong.value;
       if (result === 'playing') {
         consecutivePlayFailures.value = 0;
-        if (!song.lyric)
-          void getSongLyric(song);
         return;
       }
       if (result === 'trial') {
@@ -333,7 +410,7 @@ export const useSongStore = defineStore('song', () => {
         showToast('仅找到试听片段，可在播放页点击音源手动选择');
         return;
       }
-      if (playMode.value === SongPlayMode.single || playingPlaylist.value.length <= 1) {
+      if (resumeAt != null || playMode.value === SongPlayMode.single || playingPlaylist.value.length <= 1) {
         showToast(`歌曲 ${song.name} 无法播放`);
         consecutivePlayFailures.value = 0;
         return;
@@ -411,7 +488,30 @@ export const useSongStore = defineStore('song', () => {
     }
   }
 
-  class WinSongHelper extends BaseHelper {
+  class WindowsSongHelper extends BaseHelper {
+    onMounted() {
+      super.onMounted();
+      const listener = listen<string>('mediasession-button', ({ payload }) => {
+        if (!playingSong.value || useTTSStore().isReading)
+          return;
+        switch (payload) {
+          case 'play': return this.onPlay();
+          case 'pause': return this.onPause();
+          case 'nexttrack': return this.nextSong();
+          case 'previoustrack': return this.prevSong();
+        }
+      });
+      onUnmounted(() => {
+        void listener.then(unlisten => unlisten());
+      });
+      watch([isPlaying, () => useTTSStore().isReading], ([playing, reading]) => {
+        const state = reading ? 'stopped' : playing ? 'playing' : 'paused';
+        void nativeMedia.setPlaybackState({ state }).catch(error => console.warn('同步播放状态失败', error));
+      });
+    }
+  }
+
+  class BrowserSongHelper extends BaseHelper {
     constructor() {
       super();
     }
@@ -439,19 +539,11 @@ export const useSongStore = defineStore('song', () => {
             return;
           this.prevSong();
         });
-        if (playingSong.value) {
-          this.setMedisSession(playingSong.value, 'paused');
-        }
-      }
-    }
-
-    async onPlay(): Promise<void> {
-      const ttsStore = useTTSStore();
-      if (ttsStore.isReading)
-        ttsStore.stop();
-      await super.onPlay();
-      if (isPlaying.value && playingSong.value && 'mediaSession' in navigator) {
-        this.setMedisSession(playingSong.value, 'playing');
+        navigator.mediaSession.playbackState = 'paused';
+        audioRef.value?.addEventListener('play', () => {
+          if (!useTTSStore().isReading)
+            navigator.mediaSession.playbackState = 'playing';
+        });
       }
     }
 
@@ -461,57 +553,6 @@ export const useSongStore = defineStore('song', () => {
         navigator.mediaSession.playbackState = 'paused';
       }
     }
-
-    setMedisSession = async (
-      song: SongInfo,
-      playbackState?: MediaSessionPlaybackState,
-    ) => {
-      try {
-        const artwork = [];
-        if (song.picUrl) {
-          if (song.picHeaders) {
-            const response = await fetch(song.picUrl, {
-              headers: song.picHeaders,
-              verify: false,
-            });
-            const blob = new Blob([await response.blob()], {
-              type: 'image/png',
-            });
-
-            const b64: string = await new Promise((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onloadend = () => {
-                const base64String = reader.result as string;
-                resolve(base64String);
-              };
-              reader.onerror = reject;
-              reader.readAsDataURL(blob);
-            });
-            artwork.push({
-              src: b64,
-              type: 'image/png',
-            });
-          }
-          else {
-            artwork.push({
-              src: song.picUrl,
-            });
-          }
-        }
-        const metaData = new MediaMetadata({
-          title: song.name,
-          artist: joinSongArtists(song.artists),
-          artwork,
-        });
-        navigator.mediaSession.metadata = metaData;
-        if (playbackState) {
-          navigator.mediaSession.playbackState = playbackState;
-        }
-      }
-      catch (error) {
-        console.warn('setMediaSession', error);
-      }
-    };
   }
 
   class AndroidSongHelper extends BaseHelper {
@@ -602,36 +643,26 @@ export const useSongStore = defineStore('song', () => {
           this.androidPlugins.push(listener);
         });
 
-        setTimeout(() => {
-          if (playingSong.value) {
-            androidMedia.setMetedata({
-              title: playingSong.value.name || '未知歌曲',
-              artist: joinSongArtists(playingSong.value.artists),
-              album: playingSong.value.album?.name,
-              cover: playingSong.value.picUrl,
-            });
-          }
-        }, 1000);
         if (!audioRef.value)
           return;
         audioRef.value.addEventListener('play', () => {
           if (useTTSStore().isReading)
             return;
-          androidMedia.setPlaybackState({
+          nativeMedia.setPlaybackState({
             state: 'playing',
           });
         });
         audioRef.value.addEventListener('pause', () => {
           if (useTTSStore().isReading)
             return;
-          androidMedia.setPlaybackState({
+          nativeMedia.setPlaybackState({
             state: 'paused',
           });
         });
         audioRef.value.addEventListener('durationchange', () => {
           if (useTTSStore().isReading)
             return;
-          androidMedia.setPositionState({
+          nativeMedia.setPositionState({
             duration: audioRef.value!.duration,
             position: audioRef.value!.currentTime,
           });
@@ -643,7 +674,7 @@ export const useSongStore = defineStore('song', () => {
             Math.ceil(audioCurrent.value)
             !== Math.ceil(audioRef.value!.currentTime)
           ) {
-            androidMedia.setPositionState({
+            nativeMedia.setPositionState({
               duration: audioRef.value!.duration,
               position: audioRef.value!.currentTime,
             });
@@ -660,61 +691,126 @@ export const useSongStore = defineStore('song', () => {
       });
     }
 
-    watch() {
-      super.watch();
-      watch(
-        playMode,
-        (__) => {
-          // 通知栏更新
-        },
-        {
-          immediate: true,
-        },
-      );
-    }
-
     async setPlaylist(
       list: SongInfo[],
       firstSong: SongInfo,
       isAutoJump = false,
     ): Promise<void> {
-      await androidMedia.setPlaybackState({
+      await nativeMedia.setPlaybackState({
         state: 'paused',
       });
       await super.setPlaylist(list, firstSong, isAutoJump);
     }
-
-    async onPlay() {
-      if (playingSong.value) {
-        await androidMedia.setMetedata({
-          title: playingSong.value.name || '未知歌曲',
-          artist: joinSongArtists(playingSong.value.artists),
-          album: playingSong.value.album?.name,
-        });
-      }
-
-      await super.onPlay();
-      if (playingSong.value) {
-        await androidMedia.setMetedata({
-          title: playingSong.value.name || '未知歌曲',
-          artist: joinSongArtists(playingSong.value.artists),
-          album: playingSong.value.album?.name,
-          cover: await songCacheStore.getCover(playingSong.value),
-        });
-      }
-    }
   }
+
+  // 封面可能晚于音频就绪，单独同步元数据，避免改变播放/暂停状态。
+  watch(
+    [playingSong, () => playingSong.value?.picUrl, () => useTTSStore().isReading],
+    async ([song, picUrl, reading], _, onCleanup) => {
+      const android = displayStore.isAndroid;
+      const native = android || displayStore.isWindows;
+      if (!song || reading || (!native && !('mediaSession' in navigator)))
+        return;
+
+      let cancelled = false;
+      const title = song.name || '未知歌曲';
+      const artist = joinSongArtists(song.artists);
+      const album = song.album?.name || '';
+      const publish = async (cover?: string) => {
+        if (cancelled || playingSong.value !== song || song.picUrl !== picUrl || useTTSStore().isReading)
+          return;
+        const line = sessionLyric.value;
+        const subtitle = line || artist;
+        if (native) {
+          // 仅更新歌词时省略封面，原生端会沿用已解码的位图。
+          await nativeMedia.setMetedata({ title, artist: subtitle, album: line ? '' : album, cover });
+        }
+        else if (cover) {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title,
+            artist: subtitle,
+            album,
+            artwork: [{ src: cover }],
+          });
+        }
+        else if (navigator.mediaSession.metadata) {
+          navigator.mediaSession.metadata.artist = subtitle;
+        }
+      };
+
+      const stopLyrics = watch(sessionLyric, () => {
+        void publish().catch(error => console.warn('同步系统歌词失败', error));
+      });
+      onCleanup(() => {
+        cancelled = true;
+        stopLyrics();
+      });
+
+      try {
+        if (!native && !song.picHeaders) {
+          await publish(picUrl || songPlaceholder);
+          return;
+        }
+        await publish(songPlaceholder);
+        if (cancelled)
+          return;
+        const cached = android ? await songCacheStore.getCover(song).catch(() => undefined) : undefined;
+        if (cancelled)
+          return;
+        const cover = cached || (picUrl && await loadProxiedImageDataUrl(picUrl, song.picHeaders));
+        if (cover)
+          await publish(cover);
+      }
+      catch (error) {
+        console.warn('同步歌曲封面失败', error);
+      }
+    },
+    { immediate: true },
+  );
 
   let helper: BaseHelper;
   if (displayStore.isAndroid) {
     helper = new AndroidSongHelper();
   }
+  else if (displayStore.isWindows) {
+    helper = new WindowsSongHelper();
+  }
   else {
-    helper = new WinSongHelper();
+    helper = new BrowserSongHelper();
   }
 
   helper.onMounted();
   helper.watch();
+
+  // 接收云端更新只修改账号下的接续记录。仅用户主动操作才替换播放器。
+  async function resumeSong(requested?: SongInfo) {
+    if (!accountReady.value || preparingSong.value)
+      return;
+    const plan = songResumePlan(activity.progress[0], activity.queue[0], requested);
+    if (!plan)
+      return;
+    recording = false;
+    const audio = audioRef.value;
+    const sameTrack = sameMedia(plan.song, playingSong.value) && audio?.src && !audio.error && !playback.active.value?.trial;
+    audio?.pause();
+    if (sameTrack) {
+      audio.currentTime = plan.position < audio.duration - 1 ? plan.position : 0;
+    }
+    else {
+      audio?.removeAttribute('src');
+      audio?.load();
+      playingSong.value = _.cloneDeep(plan.song);
+      audioCurrent.value = 0;
+      audioDuration.value = 0;
+    }
+    playlist.value = _.cloneDeep(plan.songs);
+    playingPlaylist.value = [...playlist.value];
+    const saved = activity.queue[0]?.session;
+    if (saved && plan.songs === saved.songs)
+      activity.resumeQueue(playingPlaylist.value, saved.queueId);
+    consecutivePlayFailures.value = 0;
+    await helper.onPlay(plan.position);
+  }
 
   const songRecommendPlayist = async (
     source: SongSource,
@@ -890,6 +986,7 @@ export const useSongStore = defineStore('song', () => {
     preparingSong,
     playMode,
     playProgress,
+    resumeSong,
     onPlay: helper.onPlay,
     onPause: helper.onPause,
     nextSong: helper.nextSong,
@@ -916,5 +1013,9 @@ export const useSongStore = defineStore('song', () => {
     resolveDownloadSong: playback.downloadSong,
     switchPlaybackSource,
     getSongLyric,
+    ensureCurrentLyrics,
+    currentLyrics,
+    lyricsLoading,
+    activeLyricIndex,
   };
 });

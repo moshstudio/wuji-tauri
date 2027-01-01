@@ -13,7 +13,7 @@ mod commands;
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::<R>::new("proxy-plugin")
-        .setup(|app, _| {
+        .setup(|_, _| {
             commands::start_proxy_server().map_err(|e| e.to_string())?;
             Ok(())
         })

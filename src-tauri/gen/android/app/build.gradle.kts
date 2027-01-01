@@ -1,3 +1,4 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
 // 添加
 import java.io.FileInputStream
@@ -15,8 +16,14 @@ val tauriProperties = Properties().apply {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_1_8
+    }
+}
+
 android {
-    compileSdk = 34
+    compileSdk = 36
     namespace = "com.wuji_app.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -64,9 +71,6 @@ android {
             )
         }
     }
-    kotlinOptions {
-        jvmTarget = "1.8"
-    }
     buildFeatures {
         buildConfig = true
     }
@@ -77,7 +81,7 @@ rust {
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.6.1")
+    implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.8.0")
     testImplementation("junit:junit:4.13.2")

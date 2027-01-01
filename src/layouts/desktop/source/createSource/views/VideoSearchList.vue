@@ -12,8 +12,9 @@ import CMS_VIDEO_TEMPLATE from '@/components/codeEditor/templates/cmsVideoTempla
 import VIDEO_TEMPLATE from '@/components/codeEditor/templates/videoTemplate.txt?raw';
 import SearchField from '@/components/search/SearchField.vue';
 import WVideoTab from '@/components/tab/WVideoTab.vue';
-import { CreateSourceRunStatus } from '../useCreateSourceListRunner';
 import { useCreateSourceSearchListRunner } from '../useCreateSourceSearchListRunner';
+
+import SourceListPreview from './SourceListPreview.vue';
 
 const props = defineProps<{
   content: FormItem<VideosList>;
@@ -78,38 +79,19 @@ defineExpose({
 </script>
 
 <template>
-  <div>
-    <div v-if="runStatus === CreateSourceRunStatus.not_running">
-      未运行
-    </div>
-    <div
-      v-else-if="runStatus === CreateSourceRunStatus.running"
-      class="flex items-center justify-center"
-    >
-      <van-loading />
-    </div>
-    <div v-else-if="runStatus === CreateSourceRunStatus.error" class="text-red-500">
-      {{ errorMessage }}
-    </div>
-    <div
-      v-show="runStatus === CreateSourceRunStatus.success"
-      class="flex flex-col overflow-auto"
-    >
-      <div class="flex items-center justify-center">
-        <SearchField
-          v-model:value="keyword"
-          v-model:search-histories="searchHistories"
-          :search="() => initLoad()"
-        />
-      </div>
-      <WVideoTab
-        v-if="result"
-        :source="previewSource"
-        :to-page="toPage"
-        :to-detail="toDetail"
+  <SourceListPreview :run-status="runStatus" :error-message="errorMessage">
+    <div class="flex items-center justify-center">
+      <SearchField
+        v-model:value="keyword"
+        v-model:search-histories="searchHistories"
+        :search="() => initLoad()"
       />
     </div>
-  </div>
+    <WVideoTab
+      v-if="result"
+      :source="previewSource"
+      :to-page="toPage"
+      :to-detail="toDetail"
+    />
+  </SourceListPreview>
 </template>
-
-<style scoped lang="less"></style>

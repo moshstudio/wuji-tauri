@@ -2,4 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <external-path name="my_images" path="." />
   <cache-path name="my_cache_images" path="." />
+  <!-- Tauri app_data_dir() is the parent of filesDir on Android. -->
+  <files-path name="internal_downloads" path="../downloads/" />
 </paths>

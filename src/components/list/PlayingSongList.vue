@@ -5,6 +5,7 @@ import { MSongCard, SongSelectShelfSheet, WSongCard } from '@wuji-tauri/componen
 import { computed, ref } from 'vue';
 import PlayModeButton from '@/components/songbar/PlayModeButton.vue';
 import { useSongShelfStore, useSongStore } from '@/store';
+import { scrollToCenter } from '@/utils/motion';
 import { mediaKey, sameMedia } from '@/utils/shelfIdentity';
 
 const show = defineModel<boolean>('show', { required: true });
@@ -16,8 +17,8 @@ const queue = ref<HTMLElement>();
 const selected = ref<SongInfo>();
 const showShelves = ref(false);
 
-function locate() {
-  queue.value?.querySelector('.playing-song')?.scrollIntoView({ block: 'center' });
+function locate(smooth = false) {
+  scrollToCenter(queue.value?.querySelector('.playing-song'), smooth);
 }
 
 function showMoreOptions(song: SongInfo) {
@@ -38,7 +39,7 @@ function play(song: SongInfo) {
   <van-popup
     v-model:show="show" :position="desktop ? 'right' : 'bottom'" :round="!desktop"
     class="media-page queue" teleport="body" close-on-popstate safe-area-inset-bottom destroy-on-close
-    @opened="locate" @close="showShelves = false"
+    @opened="locate()" @close="showShelves = false"
   >
     <header class="flex items-center gap-2 px-4 pt-2">
       <h2 class="media-title mr-auto">
@@ -50,7 +51,7 @@ function play(song: SongInfo) {
     </header>
     <div class="flex items-center justify-between px-4 pb-1">
       <PlayModeButton label class="media-action" />
-      <button v-if="songStore.playingSong?.id && songStore.playingPlaylist.length" class="media-action" aria-label="定位" @click="locate">
+      <button v-if="songStore.playingSong?.id && songStore.playingPlaylist.length" class="media-action" aria-label="定位" @click="locate(true)">
         <van-icon name="location-o" />定位
       </button>
     </div>

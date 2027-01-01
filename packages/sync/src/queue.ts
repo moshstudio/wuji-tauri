@@ -1,5 +1,5 @@
 import type { SyncStorage } from './session';
-import type { CloudSyncOp, SyncOpName, SyncPatchConflict, SyncTypes } from './types';
+import type { CloudSyncOp, SyncPatchConflict, SyncTypes } from './types';
 import { entityTsKey, nextLogicalTime, resetEntityTs } from './clock';
 import {
   migrateLegacySyncKeys,
@@ -60,6 +60,7 @@ export interface PendingQueueDeps {
   canEnqueue?: () => boolean;
   isTypeEnabled?: (type: SyncTypes) => boolean;
   onDirty?: () => void;
+  onQueueChange?: (ops: CloudSyncOp[], saved: boolean) => void;
 }
 
 export function createPendingQueue(deps: PendingQueueDeps) {
@@ -86,15 +87,25 @@ export function createPendingQueue(deps: PendingQueueDeps) {
         deps.storage.setItem(key, JSON.stringify(ops));
     }
     catch {
-      /* 隐私模式 / 配额：内存队列仍可用 */
+      // 隐私模式或配额不足时只保留内存队列。
+      deps.onQueueChange?.(ops, false);
+      return;
     }
+    deps.onQueueChange?.(ops, true);
   }
 
   function hydratePendingOpsFromStorage(userId = activeUserId()) {
     pendingOps.clear();
-    if (!userId)
+    if (!userId) {
+      deps.onQueueChange?.([], true);
       return;
-    migrateLegacySyncKeys(deps.storage, userId);
+    }
+    try {
+      migrateLegacySyncKeys(deps.storage, userId);
+    }
+    catch {
+      // 无法迁移旧键时仍允许读取已有的账号队列。
+    }
     const raw = readJson<CloudSyncOp[]>(
       deps.storage,
       syncSessionKeys(userId).pending,
@@ -112,6 +123,8 @@ export function createPendingQueue(deps: PendingQueueDeps) {
     }
     if (assignedId)
       persistPendingOps();
+    else
+      deps.onQueueChange?.(peekPendingOps(), true);
   }
 
   function bindUser(userId: string | undefined) {
@@ -252,7 +265,7 @@ export function createPendingQueue(deps: PendingQueueDeps) {
 
   function pendingHasStructure(): boolean {
     for (const op of pendingOps.values()) {
-      if (isStructureOp(op.op as SyncOpName))
+      if (isStructureOp(op.op, op.type))
         return true;
     }
     return false;
@@ -267,6 +280,27 @@ export function createPendingQueue(deps: PendingQueueDeps) {
         pendingOps.delete(key);
     }
     persistPendingOps();
+  }
+
+  // 覆盖下载只能放弃确认时的操作。先验证持久化结果，再移除内存中的旧操作。
+  function discardReplacedOps(snapshot: CloudSyncOp[], types: ReadonlySet<SyncTypes>) {
+    const ids = new Set(snapshot.filter(op => types.has(op.type)).map(op => op.clientMutationId));
+    if (!boundUserId || !ids.size)
+      return;
+    const remaining = peekPendingOps().filter(op => !types.has(op.type) || !ids.has(op.clientMutationId));
+    const key = syncSessionKeys(boundUserId).pending;
+    const raw = remaining.length ? JSON.stringify(remaining) : null;
+    if (raw === null)
+      deps.storage.removeItem(key);
+    else
+      deps.storage.setItem(key, raw);
+    if (deps.storage.getItem(key) !== raw)
+      throw new Error('无法保存待同步修改，已取消覆盖');
+    deps.onQueueChange?.(remaining, true);
+    for (const [key, op] of pendingOps) {
+      if (types.has(op.type) && ids.has(op.clientMutationId))
+        pendingOps.delete(key);
+    }
   }
 
   function restorePendingOps(ops: CloudSyncOp[]) {
@@ -315,6 +349,7 @@ export function createPendingQueue(deps: PendingQueueDeps) {
     snapshotPendingOps,
     pendingHasStructure,
     ackMutationIds,
+    discardReplacedOps,
     restorePendingOps,
     clearPendingOps,
     hydratePendingOpsFromStorage,

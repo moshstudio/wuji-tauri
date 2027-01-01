@@ -1,10 +1,11 @@
+import type { SongHistory } from './songResume';
 import type { BookHistory } from '@/types/book';
 import type { ComicHistory } from '@/types/comic';
 import type { VideoHistory } from '@/types/video';
 
-export type ActivityKind = 'book' | 'comic' | 'video';
+export type ActivityKind = 'book' | 'comic' | 'video' | 'song';
 
-export function activityHistory(books: BookHistory[], comics: ComicHistory[], videos: VideoHistory[]) {
+export function activityHistory(books: BookHistory[], comics: ComicHistory[], videos: VideoHistory[], songs: SongHistory[] = []) {
   const list = [
     ...books.map(({ book, lastReadChapter: chapter, lastReadTime }) => ({
       kind: 'book' as const,
@@ -29,13 +30,26 @@ export function activityHistory(books: BookHistory[], comics: ComicHistory[], vi
       lastReadTime,
       chapterId: chapter?.id,
       label: '继续看漫画',
-      detail: chapter?.title,
+      detail: [chapter?.title, chapter?.readingPage != null ? `第 ${chapter.readingPage + 1} 张` : ''].filter(Boolean).join(' · '),
       icon: 'photo-o',
     })),
-    ...videos.map(({ video, lastReadTime }) => {
+    ...songs.map(({ song, lastReadTime }) => ({
+      kind: 'song' as const,
+      title: song.name || '未知歌曲',
+      cover: song.picUrl,
+      headers: undefined,
+      id: song.id,
+      sourceId: song.sourceId,
+      lastReadTime,
+      chapterId: undefined,
+      label: '播放歌曲',
+      detail: song.artists?.map(artist => typeof artist === 'string' ? artist : artist.name).join('、'),
+      icon: 'music-o',
+    })),
+    ...videos.map(({ video, lastReadTime, lastWatchPosition }) => {
       const resource = video.resources?.find(r => r.id === video.lastWatchResourceId);
       const episode = resource?.episodes?.find(e => e.id === video.lastWatchEpisodeId);
-      const seconds = Math.floor(episode?.lastWatchPosition || 0);
+      const seconds = Math.floor(lastWatchPosition ?? episode?.lastWatchPosition ?? 0);
       const time = seconds > 0 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '';
       return {
         kind: 'video' as const,

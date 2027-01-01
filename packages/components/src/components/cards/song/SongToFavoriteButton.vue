@@ -19,6 +19,8 @@ withDefaults(
     :aria-label="inLikeShelf ? '取消喜欢' : '喜欢'" :aria-pressed="inLikeShelf"
     @click.stop="inLikeShelf ? removeFromLikeShelf(song) : addToLikeShelf(song)" @dblclick.stop
   >
-    <van-icon :name="inLikeShelf ? 'like' : 'like-o'" :color="inLikeShelf ? 'var(--van-danger-color)' : undefined" :size="size" />
+    <Transition name="media-icon">
+      <van-icon :key="Number(inLikeShelf)" :name="inLikeShelf ? 'like' : 'like-o'" :color="inLikeShelf ? 'var(--van-danger-color)' : undefined" :size="size" />
+    </Transition>
   </button>
 </template>

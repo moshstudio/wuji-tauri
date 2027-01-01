@@ -1,15 +1,16 @@
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { installDomShim } from './lib/dom-shim.mjs';
+
+import { testOneContent } from './lib/runner.mjs';
 /**
  * 仅复测 report.json 中至少有一个 failed 的子源。
  * SOURCE_REPAIR_CODE_ROOT=original|fixed 控制读哪套 code（默认 original）
  */
 import './lib/register-hooks.mjs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-import { installDomShim } from './lib/dom-shim.mjs';
-import { testOneContent } from './lib/runner.mjs';
 
 process.on('unhandledRejection', (reason) => {
   console.error('[retest-failed] unhandledRejection:', reason);
@@ -33,12 +34,13 @@ const OUT_JSON = path.join(OUT_ROOT, 'reports', `retest-${CODE_ROOT}.json`);
 const OUT_MD = path.join(OUT_ROOT, 'reports', `retest-${CODE_ROOT}.md`);
 
 async function mapPool(items, concurrency, fn) {
-  const results = new Array(items.length);
+  const results = Array.from({ length: items.length });
   let next = 0;
   async function worker() {
     while (true) {
       const i = next++;
-      if (i >= items.length) return;
+      if (i >= items.length)
+        return;
       results[i] = await fn(items[i], i);
     }
   }
@@ -53,7 +55,8 @@ const manifest = JSON.parse(await readFile(MANIFEST_PATH, 'utf8'));
 
 const failedIds = new Set();
 for (const row of report.results) {
-  if (row.status === 'failed') failedIds.add(row.contentId);
+  if (row.status === 'failed')
+    failedIds.add(row.contentId);
 }
 
 const metaById = new Map();
@@ -68,7 +71,7 @@ for (const s of manifest.sources) {
 }
 
 const jobs = [...failedIds]
-  .map((id) => metaById.get(id))
+  .map(id => metaById.get(id))
   .filter(Boolean);
 
 console.log(
@@ -84,8 +87,8 @@ const perContent = await mapPool(jobs, CONCURRENCY, async (job, index) => {
     job.sourceId,
     `${job.content._id}.js`,
   );
-  const file =
-    CODE_ROOT === 'fixed' && existsSync(fixedFile) ? fixedFile : origFile;
+  const file
+    = CODE_ROOT === 'fixed' && existsSync(fixedFile) ? fixedFile : origFile;
   const code = await readFile(file, 'utf8');
   console.log(
     `[${index + 1}/${jobs.length}] ${job.sourceName} / ${job.content.name} (${job.content.type}) <- ${path.relative(OUT_ROOT, file)}`,
@@ -99,7 +102,8 @@ const perContent = await mapPool(jobs, CONCURRENCY, async (job, index) => {
       sourceId: job.sourceId,
       sourceName: job.sourceName,
     });
-  } catch (err) {
+  }
+  catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return [
       {
@@ -134,7 +138,7 @@ await writeFile(
   'utf8',
 );
 
-const failures = results.filter((r) => r.status === 'failed');
+const failures = results.filter(r => r.status === 'failed');
 const md = [
   `# 失败项复测 (${CODE_ROOT})`,
   '',

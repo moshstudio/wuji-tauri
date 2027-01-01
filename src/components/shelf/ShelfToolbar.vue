@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onMounted, ref, watch } from 'vue';
+import { vTabSlide } from '@/utils/motion';
 
 const props = defineProps<{
   tabs: { value: string; text: string; count: number }[];
@@ -29,7 +30,7 @@ watch(current, revealActive, { flush: 'post' });
 <template>
   <div class="shelf-toolbar">
     <div class="flex items-center gap-2">
-      <nav ref="nav" class="scrollbar-hide relative -ml-2 flex min-w-0 flex-1 gap-2 overflow-x-auto" aria-label="收藏分组">
+      <nav ref="nav" v-tab-slide="current?.value" class="scrollbar-hide relative -ml-2 flex min-w-0 flex-1 gap-2 overflow-x-auto" aria-label="收藏分组">
         <button v-for="tab in tabs" :key="tab.value" class="media-tab" :aria-pressed="current?.value === tab.value" @click="model = tab.value">
           <span class="truncate" :title="tab.text">{{ tab.text }}</span>
           <span class="media-count">{{ tab.count }}</span>

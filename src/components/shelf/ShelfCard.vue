@@ -47,11 +47,13 @@ watch(visible, (value) => {
       @pointerdown="down" @click="!held && emit('open')"
     >
       <span class="cover">
-        <LoadImage v-if="row.cover && load" :src="row.cover" :headers="row.headers" width="100%" :height="waterfall ? undefined : '100%'" fit="cover">
+        <LoadImage v-if="row.cover && load" :src="row.cover" :headers="row.headers" width="100%" :height="waterfall ? undefined : '100%'" fit="cover" reveal-cover>
           <template #error><van-icon :name="mediaKinds[kind].icon" size="28" /></template>
         </LoadImage>
         <van-icon v-else :name="mediaKinds[kind].icon" size="28" />
-        <span v-if="editing" class="check"><van-icon :name="selected ? 'checked' : 'circle'" /></span>
+        <Transition name="media-press">
+          <span v-if="editing" class="check"><van-icon :key="Number(selected)" class="media-reveal" :name="selected ? 'checked' : 'circle'" /></span>
+        </Transition>
         <span v-if="coverBadge" class="badge" :title="coverBadge" :class="{ accent: row.remaining }">{{ coverBadge }}</span>
         <span v-if="row.percent" class="meter"><span :style="{ width: `${row.percent}%` }" /></span>
       </span>
@@ -62,9 +64,11 @@ watch(visible, (value) => {
         <span v-if="row.latest && (list || kind !== 'video')" class="block truncate">最新 {{ row.latest }}</span>
       </span>
     </button>
-    <button v-if="!editing" :class="list ? 'more' : 'poster-more'" :aria-label="`更多操作 ${row.title}`" @click="emit('more')">
-      <van-icon name="ellipsis" size="18" />
-    </button>
+    <Transition name="media-press">
+      <button v-if="!editing" :class="list ? 'more' : 'poster-more'" :aria-label="`更多操作 ${row.title}`" @click="emit('more')">
+        <van-icon name="ellipsis" />
+      </button>
+    </Transition>
   </article>
 </template>
 
@@ -98,7 +102,7 @@ watch(visible, (value) => {
 .waterfall, .waterfall .body { height:auto; }
 .waterfall .cover { flex:none; min-height:80px; }
 .waterfall :deep(.van-image__img) { height:auto; }
-.more { position:absolute; right:0; width:var(--media-control-height); height:var(--media-control-height); color:var(--van-text-color-2); }
+.more { position:absolute; right:0; width:var(--media-control-height); height:var(--media-control-height); font-size:18px; color:var(--van-text-color-2); }
 .list .more { top:10px; }
 .shelf-card.is-selected .info, .shelf-card.is-selected .poster-info { padding-inline: 6px; }
 .shelf-card.list.is-selected .info { padding-left: var(--media-space); }

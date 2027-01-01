@@ -23,9 +23,17 @@
         justify-content: center;
         align-items: center;
         z-index: 9999;
-        transition:
-          opacity 0.5s ease-out,
-          transform 0.5s ease-out;
+        transition: opacity 160ms ease-out;
+      }
+
+      #splash.leaving {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #splash { transition: none; }
+        #splash .splash-logo { animation: none; }
       }
 
       .splash-content {
@@ -81,56 +89,6 @@
 
     <div id="app"></div>
 
-    <script>
-      function transitionToEnd() {
-        const splash = document.getElementById('splash')
-        splash.style.opacity = '0'
-        splash.style.transform = 'scale(1.2)'
-
-        // 动画结束后移除元素
-        splash.addEventListener('transitionend', () => {
-          splash.style.display = 'none'
-        })
-      }
-
-      // 初始化
-      function init() {
-        // 记录加载开始时间
-        const loadStartTime = Date.now()
-
-        document.addEventListener('DOMContentLoaded', () => {
-          const MIN_DISPLAY_TIME = 0 // 最少显示0.5秒
-
-          // 监听app加载完成
-          function checkAppLoaded() {
-            return new Promise((resolve) => {
-              if (document.getElementById('app').children.length > 0) {
-                const elapsed = Date.now() - loadStartTime
-                const remainingTime = Math.max(0, MIN_DISPLAY_TIME - elapsed)
-                setTimeout(resolve, remainingTime)
-              } else {
-                const observer = new MutationObserver(() => {
-                  if (document.getElementById('app').children.length > 0) {
-                    observer.disconnect()
-                    const elapsed = Date.now() - loadStartTime
-                    const remainingTime = Math.max(0, MIN_DISPLAY_TIME - elapsed)
-                    setTimeout(resolve, remainingTime)
-                  }
-                })
-                observer.observe(document.getElementById('app'), {
-                  childList: true,
-                  subtree: true,
-                })
-              }
-            })
-          }
-
-          checkAppLoaded().then(transitionToEnd)
-        })
-      }
-
-      init()
-    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

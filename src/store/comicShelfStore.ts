@@ -32,22 +32,24 @@ export const useComicShelfStore = defineStore('comicShelfStore', () => {
   const historyKVStorage = createKVStore('comicHistoryStore');
   const historyStorage = historyKVStorage.storage;
 
-  // 漫画书架⬇️
+  // 监听到 comic 和 lastReadChapter 的字段，保留目录替换和阅读进度，跳过逐章遍历。
   const comicShelf = useAccountData<ComicShelf[]>(
     SyncTypes.ComicShelf,
     'comicShelf',
     [{ ...defaultShelfMeta('comics'), comics: [] }],
     storage,
     500,
+    5,
   );
 
-  // 阅读历史
+  // 历史记录少了书架和 comics 数组两层。
   const comicHistory = useAccountData<Array<ComicHistory>>(
     SyncTypes.ComicHistory,
     'comicHistory',
     [],
     historyStorage,
     1000,
+    3,
   );
 
   const createComicShelf = (name: string) => {

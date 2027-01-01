@@ -1,5 +1,6 @@
 import type { VideoUrlMap } from '@wuji-tauri/source-extension';
 import { fetch } from '@wuji-tauri/fetch';
+import { isLocalPlayerProxyUrl } from './videoPlaybackProxy';
 
 /** 可探测、可重试的点播媒体类型（不含 rtmp） */
 export type PlayableVideoMediaType = Exclude<
@@ -96,7 +97,7 @@ export function guessTypeFromSniff(
 
 /** URL 无媒体扩展名时，浏览器内轮换类型无法解决 CORS/404，应优先 WebView 解析 */
 export function shouldFastPathWebviewFallback(url: string): boolean {
-  return !guessTypeFromUrl(url);
+  return !guessTypeFromUrl(url) && !isLocalPlayerProxyUrl(url);
 }
 
 /** 无路径扩展名时不应采用 dash（多为订阅源误标或 HTML 页） */

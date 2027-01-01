@@ -65,55 +65,31 @@ function shouldExclude() {
   .player-close-enter-from {
     opacity: .8;
   }
-}
 
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.5s ease;
-  position: absolute;
-  inset: 0;
-}
+  .fade-enter-active, .fade-leave-active,
+  .slide-right-enter-active, .slide-right-leave-active,
+  .slide-left-enter-active, .slide-left-leave-active {
+    position: absolute;
+    inset: 0;
+    transition: opacity 180ms ease;
+  }
+  .fade-leave-active, .slide-right-leave-active, .slide-left-leave-active {
+    pointer-events: none;
+  }
+  .fade-enter-from, .fade-leave-to { opacity: 0; }
 
-.fade-enter-from {
-  opacity: 0;
-}
-.fade-enter-to {
-  opacity: 1;
-}
-.fade-leave-from {
-  opacity: 1;
-}
-.fade-leave-to {
-  opacity: 0;
-}
-
-.slide-right-enter-active,
-.slide-right-leave-active,
-.slide-left-enter-active,
-.slide-left-leave-active {
-  transition: all 0.5s ease;
-  position: absolute;
-  inset: 0;
-}
-
-.slide-right-enter-from {
-  transform: translateX(-100%);
-  opacity: 0;
-}
-
-.slide-right-leave-to {
-  transform: translateX(100%);
-  opacity: 0;
-}
-
-.slide-left-enter-from {
-  transform: translateX(100%);
-  opacity: 0;
-}
-
-.slide-left-leave-to {
-  transform: translateX(-100%);
-  opacity: 0;
+  .slide-right-enter-active, .slide-right-leave-active,
+  .slide-left-enter-active, .slide-left-leave-active {
+    transition: transform 260ms var(--motion-ease), opacity 260ms ease;
+  }
+  .slide-right-enter-from, .slide-left-leave-to {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  .slide-left-enter-from, .slide-right-leave-to {
+    transform: translateX(100%);
+    opacity: 0;
+  }
 }
 
 .none-enter-active,

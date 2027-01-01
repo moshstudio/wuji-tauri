@@ -18,6 +18,7 @@ export function useVideoDetailLifecycle(options: {
   sourceId: Ref<string>;
   videoSrc: Ref<VideoUrlMap | undefined>;
   shouldReload: Ref<boolean>;
+  hasNewerProgress: () => boolean;
   loadData: () => Promise<void>;
   pinControls: () => void;
   resetControlsPinned: () => void;
@@ -73,7 +74,8 @@ export function useVideoDetailLifecycle(options: {
       }
     };
 
-    if (options.shouldReload.value) {
+    if (options.shouldReload.value || (savedPlayback && !savedPlayback.src.isLive && options.hasNewerProgress())) {
+      savedPlayback = undefined;
       void loadDataAndEnsureShell();
     }
     else if (

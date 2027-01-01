@@ -1,3 +1,5 @@
+import process from 'node:process';
+
 const METHOD_TIMEOUT_MS = Number.parseInt(process.env.SOURCE_REPAIR_TIMEOUT_MS || '15000', 10) || 15_000;
 
 const SEARCH_KEYWORD_BY_TYPE = {
@@ -49,15 +51,15 @@ const EXEC_BY_METHOD = {
 
 /**
  * @typedef {object} MethodResult
- * @property {string} sourceId
- * @property {string} sourceName
- * @property {string} contentId
- * @property {string} contentName
- * @property {string} type
- * @property {string} method
- * @property {MethodStatus} status
- * @property {string} [error]
- * @property {number} durationMs
+ * @property {string} sourceId 订阅包 ID
+ * @property {string} sourceName 订阅包名称
+ * @property {string} contentId 扩展 ID
+ * @property {string} contentName 扩展名称
+ * @property {string} type 内容类型
+ * @property {string} method 测试方法
+ * @property {MethodStatus} status 检测结果
+ * @property {string} [error] 失败原因
+ * @property {number} durationMs 执行耗时（毫秒）
  */
 
 /**
@@ -68,8 +70,8 @@ async function withTimeout(promise, ms) {
   let timer;
   // 超时后原 promise 仍可能 reject，挂空 catch 避免打崩 Node
   const guarded = Promise.resolve(promise).then(
-    (value) => ({ ok: true, value }),
-    (error) => ({ ok: false, error }),
+    value => ({ ok: true, value }),
+    error => ({ ok: false, error }),
   );
   try {
     const raced = await Promise.race([
@@ -108,7 +110,7 @@ function listItems(result) {
     return [];
   }
   if (Array.isArray(result)) {
-    return result.flatMap((block) => (block?.list ? block.list : []));
+    return result.flatMap(block => (block?.list ? block.list : []));
   }
   if (typeof result === 'object' && result !== null && Array.isArray(/** @type {{ list?: unknown[] }} */ (result).list)) {
     return /** @type {{ list: unknown[] }} */ (result).list;
@@ -205,7 +207,7 @@ function validateSongUrl(result) {
   }
   if (typeof result === 'object') {
     const values = Object.values(/** @type {Record<string, unknown>} */ (result));
-    if (values.some((v) => typeof v === 'string' && v.trim())) {
+    if (values.some(v => typeof v === 'string' && v.trim())) {
       return null;
     }
   }
@@ -229,7 +231,7 @@ function validateLyric(result) {
  * @param {() => Promise<unknown>} fn
  * @param {(value: unknown) => string | null} validate
  * @param {Partial<MethodResult>} meta
- * @returns {Promise<{ row: MethodResult; value: unknown }>}
+ * @returns {Promise<{ row: MethodResult; value: unknown }>} 检测记录及原始返回值
  */
 async function runMethod(ext, method, fn, validate, meta) {
   const start = Date.now();
@@ -273,7 +275,6 @@ async function runMethod(ext, method, fn, validate, meta) {
 }
 
 /**
- * @param {object} ext
  * @param {string} method
  */
 function execName(method) {
@@ -310,6 +311,8 @@ async function loadExtension(type, code) {
 }
 
 /**
+ * @param {object} ext
+ * @param {string} type
  * @param {Record<string, unknown>} ctx
  * @param {Partial<MethodResult>} meta
  */
@@ -664,7 +667,7 @@ async function runVideoChain(ext, ctx, meta) {
  * @param {string} input.code
  * @param {string} [input.sourceId]
  * @param {string} [input.sourceName]
- * @returns {Promise<MethodResult[]>}
+ * @returns {Promise<MethodResult[]>} 各方法的检测记录
  */
 export async function testOneContent(input) {
   const {

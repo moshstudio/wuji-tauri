@@ -2,6 +2,7 @@
 import { CmsVideoExtension } from './video/cms';
 // 从 video/index 导入基础类（不含 CMS，避免循环依赖）
 import { VideoExtension } from './video/index';
+import { restoreLegacyCovers } from './video/legacyCovers';
 
 export { Extension } from './baseExtension';
 
@@ -80,7 +81,9 @@ function loadVideoExtensionString(
       codeString,
     );
     const ExtensionClass = func(VideoExtension, CmsVideoExtension);
-    return new ExtensionClass();
+    const extension = new ExtensionClass();
+    restoreLegacyCovers(extension);
+    return extension;
   }
   catch (error) {
     console.error('Error executing code:\n', error);

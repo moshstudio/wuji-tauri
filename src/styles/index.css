@@ -1,6 +1,7 @@
 @import '../assets/font/alipuhui.css';
 @import './palette.css';
 @import './media.css';
+@import './motion.css';
 
 @tailwind base;
 @tailwind components;
@@ -124,7 +125,9 @@ body,
   color: var(--van-gray-3);
 }
 .van-back-top {
-  background-color: transparent !important;
+  --van-back-top-text-color: var(--van-text-color);
+  --van-back-top-background: var(--van-background-2);
+  border: 1px solid var(--media-outline);
 }
 .not-mobile-scrollbar {
   ::-webkit-scrollbar {

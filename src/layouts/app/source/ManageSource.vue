@@ -5,6 +5,7 @@ import { computed, onDeactivated, ref, watch } from 'vue';
 import CompactDropdown from '@/components/CompactDropdown.vue';
 import ContentState from '@/components/ContentState.vue';
 import ManagementPage from '@/components/ManagementPage.vue';
+import MotionCollapse from '@/components/MotionCollapse.vue';
 import { router } from '@/router';
 import { useServerStore } from '@/store';
 import { sourceStatus } from '@/utils/sourceHealth';
@@ -117,7 +118,7 @@ onDeactivated(() => showMenu.value = false);
       <section v-for="{ id, source, name, items, enabled, total, open } in groups" :key="id" class="border-b border-[--van-border-color]">
         <header class="flex items-center gap-2">
           <button class="flex min-w-0 flex-1 items-center gap-2 py-3 text-left" :aria-expanded="open" @click="toggle(id)">
-            <van-icon :name="open ? 'arrow-down' : 'arrow'" color="var(--van-text-color-2)" />
+            <van-icon name="arrow" class="group-arrow" color="var(--van-text-color-2)" />
             <span class="min-w-0">
               <span class="media-item-title block truncate" :title="name">{{ name }}</span>
               <span class="media-count mt-1 block">已启用 {{ enabled }} / {{ total }}{{ filtering ? ` · 匹配 ${items.length} 项` : '' }}</span>
@@ -131,7 +132,7 @@ onDeactivated(() => showMenu.value = false);
             <van-icon name="ellipsis" size="20" />
           </button>
         </header>
-        <div v-if="open">
+        <MotionCollapse :show="open">
           <p v-if="!items.length" class="px-4 pb-3 text-sm text-[--van-text-color-2]">
             暂无订阅项
           </p>
@@ -150,11 +151,11 @@ onDeactivated(() => showMenu.value = false);
                 @update:model-value="value => enableItem(source, item, value)"
               />
             </div>
-            <p v-for="status in sourceStatus(item.id)" :key="status.key" class="mt-1 text-xs" :class="status.failed ? 'text-[--van-danger-color]' : 'muted'">
+            <p v-for="status in sourceStatus(item.id, source.detail.id)" :key="status.key" class="mt-1 text-xs" :class="status.failed ? 'text-[--van-danger-color]' : 'muted'">
               {{ status.text }}
             </p>
           </div>
-        </div>
+        </MotionCollapse>
       </section>
     </div>
     <van-action-sheet
@@ -168,4 +169,8 @@ onDeactivated(() => showMenu.value = false);
 <style scoped>
 .muted, .remove { color: var(--van-text-color-2); }
 button:disabled { opacity: .45; }
+[aria-expanded="true"] .group-arrow { transform: rotate(90deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .group-arrow { transition: transform 220ms var(--motion-ease); }
+}
 </style>

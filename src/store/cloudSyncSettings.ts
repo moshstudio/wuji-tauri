@@ -43,11 +43,15 @@ const browserStorage = {
   },
 };
 
+// 修复旧版并发漏拉后，每个账号需要重新核对一次完整的条目列表。
+const cursorSchema = 2;
 interface PersistedSettings {
+  cursorSchema?: number;
   enableCloudSync?: boolean;
   cloudSyncTypes?: Record<SyncTypes, boolean>;
   initialSyncDone?: Partial<Record<SyncTypes, boolean>>;
   lastSyncAt?: number | null;
+  lastCheckedAt?: number | null;
   lastSyncError?: string | null;
 }
 
@@ -58,20 +62,23 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
   const initialSyncDone = ref<Partial<Record<SyncTypes, boolean>>>({});
   const cloudSyncCursors = ref<Partial<Record<SyncTypes, string>>>({});
   const lastSyncAt = ref<number | null>(null);
+  const lastCheckedAt = ref<number | null>(null);
   const lastSyncError = ref<string | null>(null);
 
   const persist = () => {
     if (!boundUserId)
       return;
     const keys = syncSessionKeys(boundUserId);
+    writeJson(browserStorage, keys.cursors, cloudSyncCursors.value);
     writeJson(browserStorage, keys.settings, {
+      cursorSchema,
       enableCloudSync: enableCloudSync.value,
       cloudSyncTypes: cloudSyncTypes.value,
       initialSyncDone: initialSyncDone.value,
       lastSyncAt: lastSyncAt.value,
+      lastCheckedAt: lastCheckedAt.value,
       lastSyncError: lastSyncError.value,
     } satisfies PersistedSettings);
-    writeJson(browserStorage, keys.cursors, cloudSyncCursors.value);
   };
 
   const resetInMemory = () => {
@@ -80,6 +87,7 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
     initialSyncDone.value = {};
     cloudSyncCursors.value = {};
     lastSyncAt.value = null;
+    lastCheckedAt.value = null;
     lastSyncError.value = null;
   };
 
@@ -94,8 +102,9 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
     };
     initialSyncDone.value = { ...(settings.initialSyncDone || {}) };
     lastSyncAt.value = settings.lastSyncAt ?? null;
+    lastCheckedAt.value = settings.lastCheckedAt ?? null;
     lastSyncError.value = settings.lastSyncError ?? null;
-    cloudSyncCursors.value = readJson(browserStorage, keys.cursors, {});
+    cloudSyncCursors.value = settings.cursorSchema === cursorSchema ? readJson(browserStorage, keys.cursors, {}) : {};
   };
 
   const bindUser = (userId?: string) => {
@@ -111,7 +120,7 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
   };
 
   watch(
-    [enableCloudSync, cloudSyncTypes, initialSyncDone, cloudSyncCursors, lastSyncAt, lastSyncError],
+    [enableCloudSync, cloudSyncTypes, initialSyncDone, cloudSyncCursors, lastSyncAt, lastCheckedAt, lastSyncError],
     () => persist(),
     { deep: true },
   );
@@ -169,8 +178,10 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
     };
   };
 
-  const markSyncSuccess = () => {
+  const markSyncSuccess = (checkedAll = false) => {
     lastSyncAt.value = Date.now();
+    if (checkedAll)
+      lastCheckedAt.value = lastSyncAt.value;
     lastSyncError.value = null;
   };
 
@@ -192,6 +203,7 @@ export const useCloudSyncSettings = defineStore('cloudSyncSettings', () => {
     initialSyncDone,
     cloudSyncCursors,
     lastSyncAt,
+    lastCheckedAt,
     lastSyncError,
     bindUser,
     isTypeEnabled,

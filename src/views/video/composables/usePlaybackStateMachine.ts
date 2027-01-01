@@ -7,15 +7,19 @@ import type {
 } from '@wuji-tauri/source-extension';
 import type { Ref } from 'vue';
 import type { RetryAction } from './useRetryStrategy';
+import type { ResolvePlayableVideoUrlResult } from '@/utils/videoPlayResolver';
+import type { VideoProgress } from '@/utils/videoProgress';
 import _ from 'lodash';
 import { showFailToast } from 'vant';
 import { ref, shallowRef } from 'vue';
 import { usePageDataLoader } from '@/hooks/usePageDataLoader';
 import {
+  useSettingStore,
   useStore,
   useSubscribeSourceStore,
   useVideoShelfStore,
 } from '@/store';
+import { useCloudSyncScheduler } from '@/store/cloudSyncScheduler';
 import { ensureSource } from '@/utils/sourceAccess';
 import { recordSourceResult } from '@/utils/sourceHealth';
 import {
@@ -26,6 +30,7 @@ import {
   resolveUrlViaWebview,
   resolveVideoEpisodeUrl,
 } from '@/utils/videoPlayResolver';
+import { latestVideoProgress } from '@/utils/videoProgress';
 import { RetryStrategy } from './useRetryStrategy';
 
 // ─── 状态定义 ───
@@ -54,6 +59,9 @@ export function usePlaybackStateMachine(options: {
   const store = useStore();
   const subscribeStore = useSubscribeSourceStore();
   const shelfStore = useVideoShelfStore();
+  const settings = useSettingStore();
+  const sync = useCloudSyncScheduler();
+  let displayedAt = 0;
 
   // --- 核心状态 ---
   const state = ref<PlaybackStateKind>('idle');
@@ -143,6 +151,18 @@ export function usePlaybackStateMachine(options: {
 
   // ─── 核心动作：获取播放 URL ───
 
+  function resolveEpisode(resource: VideoResource, episode: VideoEpisode, signal: AbortSignal) {
+    return resolveVideoEpisodeUrl({
+      source: videoSource.value!,
+      video: videoItem.value!,
+      resource,
+      episode,
+      videoPlay: (s, v, r, e) => store.videoPlay(s, v, r, e),
+      signal,
+      allowWebviewFallback: shouldAllowWebviewFallbackForRaw,
+    });
+  }
+
   async function fetchPlayUrl(signal: AbortSignal): Promise<boolean> {
     if (!playingResource.value || !playingEpisode.value || !videoItem.value) {
       return false;
@@ -152,15 +172,7 @@ export function usePlaybackStateMachine(options: {
 
     try {
       state.value = 'resolving';
-      const { raw, resolved, webviewUsed } = await resolveVideoEpisodeUrl({
-        source: videoSource.value!,
-        video: videoItem.value,
-        resource: playingResource.value,
-        episode: playingEpisode.value,
-        videoPlay: (s, v, r, e) => store.videoPlay(s, v, r, e),
-        signal,
-        allowWebviewFallback: shouldAllowWebviewFallbackForRaw,
-      });
+      const { raw, resolved, webviewUsed } = await resolveEpisode(playingResource.value, playingEpisode.value, signal);
 
       if (isStale(signal))
         return false;
@@ -185,6 +197,39 @@ export function usePlaybackStateMachine(options: {
   }
 
   // ─── 公开动作 ───
+
+  function savedProgress() {
+    return videoItem.value && latestVideoProgress(videoItem.value, [
+      ...shelfStore.videoShelf.flatMap(s => s.videos),
+      ...(settings.showViewHistory ? shelfStore.videoHistory : []),
+    ]);
+  }
+
+  function restoreEpisode(saved: VideoProgress, result: ResolvePlayableVideoUrlResult) {
+    const signal = beginTransition();
+    playingResource.value = saved.resource;
+    playingEpisode.value = saved.episode;
+    saved.episode.lastWatchPosition = saved.position ?? 0;
+    displayedAt = saved.time;
+    retryStrategy.value.resetForNewUrl(result.raw.url);
+    applyResolved(result.resolved, signal, { rawUrl: result.raw.url, webviewUsed: result.webviewUsed });
+  }
+
+  // 详情请求与进度检查并行。慢网时允许按本地记录播放。
+  async function checkProgress() {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        sync.refreshProgress('video'),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 2500);
+        }),
+      ]);
+    }
+    finally {
+      clearTimeout(timer);
+    }
+  }
 
   /** 加载视频详情数据并开始播放 */
   async function loadVideo() {
@@ -235,9 +280,10 @@ export function usePlaybackStateMachine(options: {
         return false;
       }
 
-      const detail
-        = (await store.videoDetail(ensured.source, videoItem.value, { silent: true }))
-          || undefined;
+      const [detail] = await Promise.all([
+        store.videoDetail(ensured.source, videoItem.value, { silent: true }),
+        checkProgress(),
+      ]);
       if (combinedAborted())
         return true;
 
@@ -258,13 +304,15 @@ export function usePlaybackStateMachine(options: {
           && videoItem.value.resources.some(r => r.episodes?.length);
       shouldReload.value = !hasContent;
 
-      playingResource.value
-        ||= _.find(
+      const saved = savedProgress();
+      displayedAt = saved?.time ?? 0;
+      playingResource.value = saved?.resource
+        || _.find(
           videoItem.value.resources,
           resource => resource.id === videoItem.value?.lastWatchResourceId,
         ) || videoItem.value.resources?.[0];
-      playingEpisode.value
-        ||= _.find(
+      playingEpisode.value = saved?.episode
+        || _.find(
           playingResource.value?.episodes,
           episode => episode.id === videoItem.value?.lastWatchEpisodeId,
         ) || playingResource.value?.episodes?.[0];
@@ -273,15 +321,8 @@ export function usePlaybackStateMachine(options: {
         return true;
 
       if (playingResource.value && playingEpisode.value) {
-        const saved = shelfStore.getVideoFromShelf(videoItem.value);
-        if (saved?.lastWatchPosition != null && saved.video.lastWatchResourceId === playingResource.value.id
-          && saved.video.lastWatchEpisodeId === playingEpisode.value.id) {
-          playingEpisode.value.lastWatchPosition ??= saved.lastWatchPosition;
-        }
-        shelfStore.updateVideoPlayInfo(videoItem.value, {
-          resource: playingResource.value,
-          episode: playingEpisode.value,
-        });
+        if (saved?.position != null)
+          playingEpisode.value.lastWatchPosition = saved.position;
         await fetchPlayUrl(signal);
       }
 
@@ -305,9 +346,11 @@ export function usePlaybackStateMachine(options: {
 
     playingResource.value = resource;
     playingEpisode.value = episode;
-    shelfStore.updateVideoPlayInfo(videoItem.value!, { resource, episode });
-
-    await fetchPlayUrl(signal);
+    if (await fetchPlayUrl(signal) && !signal.aborted && videoItem.value) {
+      shelfStore.updateVideoPlayInfo(videoItem.value, { resource, episode });
+      displayedAt = Date.now();
+      void sync.flushNow();
+    }
   }
 
   /** 切换整部视频（路由参数变化） */
@@ -456,6 +499,10 @@ export function usePlaybackStateMachine(options: {
 
     // 动作
     loadVideo,
+    savedProgress,
+    displayedAt: () => displayedAt,
+    resolveEpisode,
+    restoreEpisode,
     playEpisode,
     switchVideo,
     retry,

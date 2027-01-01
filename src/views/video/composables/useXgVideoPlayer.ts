@@ -7,6 +7,7 @@ import type {
 import type { Ref } from 'vue';
 import type Fullscreen from 'xgplayer/es/plugins/fullscreen';
 import { useEventListener } from '@vueuse/core';
+import { debounce } from 'lodash';
 import { storeToRefs } from 'pinia';
 import { nextTick, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
@@ -15,17 +16,16 @@ import DefaultPreset from 'xgplayer/es/presets/default';
 import LivePreset from 'xgplayer/es/presets/live';
 import MobilePreset from 'xgplayer/es/presets/mobile';
 import BackButtonPlugin from '@/components/media/plugins/backButton';
-import PlaylistButtonPlugin from '@/components/media/plugins/playlistButton';
-import VideoNamePlugin from '@/components/media/plugins/videoName';
 import {
   useBackStore,
   useDisplayStore,
   useVideoShelfStore,
 } from '@/store';
+import { useCloudSyncScheduler } from '@/store/cloudSyncScheduler';
 import { activeCastDevice } from '@/utils/cast';
 import { playbackProgress } from '@/utils/playbackProgress';
 import { recordSourceResult } from '@/utils/sourceHealth';
-import { formatEpisodeTitle } from '@/utils/videoEpisode';
+import { isHolding } from '@/utils/videoGestures';
 import 'xgplayer/dist/index.min.css';
 
 // ─── 事件回调接口 ───
@@ -34,7 +34,6 @@ export interface VideoPlayerCallbacks {
   onError: () => void;
   onEnded: () => void;
   onRetryClick: () => void;
-  onPlayNext: () => void;
   onSrcApplied?: (src: VideoUrlMap | undefined) => void;
 }
 
@@ -54,15 +53,19 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
   const backStore = useBackStore();
   const displayStore = useDisplayStore();
   const shelfStore = useVideoShelfStore();
+  const sync = useCloudSyncScheduler();
   const {
-    showVideoPlaylist: showPlaylist,
     videoPlayer,
     videoVolume,
     videoPlaybackRate,
   } = storeToRefs(displayStore);
 
   let playerSetupGen = 0;
+  let displayedAt = 0;
+  let startPaused = false;
+  let restorePosition: ((position: number) => void) | undefined;
   let flushProgress: (() => void) | undefined;
+  const uploadSeek = debounce(() => flushProgress?.(), 2000);
   useEventListener(window, 'pagehide', () => flushProgress?.());
   useEventListener(document, 'visibilitychange', () => {
     if (document.hidden)
@@ -90,8 +93,10 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
   }
 
   function stopVideoPlayer() {
+    uploadSeek.cancel();
     flushProgress?.();
     flushProgress = undefined;
+    restorePosition = undefined;
     const player = videoPlayer.value;
     if (player) {
       try {
@@ -173,6 +178,8 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
   // ─── Player 创建 ───
 
   async function createPlayer(video?: VideoUrlMap) {
+    const paused = startPaused;
+    startPaused = false;
     pinControls();
     const setupGen = ++playerSetupGen;
     const volume = videoVolume.value ?? 1;
@@ -212,11 +219,11 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
 
     videoPlayer.value = new Player({
       el: deps.videoElement.value,
-      fullscreenTarget: document.querySelector('.xgplayer-container') as HTMLElement,
+      fullscreenTarget: deps.videoElement.value.closest<HTMLElement>('.xgplayer-container') ?? undefined,
       url: video?.url,
       videoType: video?.type,
       nullUrlStart: !video?.url,
-      autoplay: !casting,
+      autoplay: !casting && !paused,
       loop: false,
       playsinline: true,
       cssFullscreen: false,
@@ -231,19 +238,14 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
       presets: [preset],
       videoAttributes: { crossOrigin: 'anonymous' },
       keyboard: { checkVisible: true, disable: false },
-      mobile: { disablePress: false, darkness: false, gestureY: false, gestureX: true },
-      controls: { initShow: true, autoHide: false },
+      mobile: { disableGesture: true, disablePress: true },
+      // 移动端默认的 flex 模式会把直播标签替换成两个点播时间。
+      controls: { initShow: true, autoHide: false, mode: video?.isLive ? 'normal' : undefined },
     });
 
     // 注册插件
     videoPlayer.value.registerPlugin(BackButtonPlugin, {
       onClick: () => backStore.back(true),
-    });
-    videoPlayer.value.registerPlugin(PlaylistButtonPlugin, {
-      onClick: () => { showPlaylist.value = !showPlaylist.value; },
-    });
-    videoPlayer.value.registerPlugin(VideoNamePlugin, {
-      videoName: formatEpisodeTitle(item, episode),
     });
     applyControlsVisibility();
 
@@ -259,23 +261,47 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
       videoPlayer.value.pause();
     }
 
+    // 切集期间的空播放器也要能响应退出全屏。
+    if (!displayStore.isAndroid) {
+      videoPlayer.value.on(Events.FULLSCREEN_CHANGE, (isFullScreen) => {
+        if (!isStaleSetup(setupGen))
+          displayStore.fullScreenMode = isFullScreen;
+      });
+    }
+
     // ─── 事件绑定 ───
     if (item && resource && episode) {
-      if (!displayStore.isAndroid) {
-        videoPlayer.value.on(Events.FULLSCREEN_CHANGE, (isFullScreen) => {
-          if (isStaleSetup(setupGen))
-            return;
-          displayStore.fullScreenMode = isFullScreen;
-        });
-      }
-
       let started = false;
       let ended = false;
+      let positionChanged = false;
       let duration: number | undefined;
       const progress = video?.url && !video.isLive
-        ? playbackProgress(position => shelfStore.updateVideoPlayInfo(item, { resource, episode, position, duration, ended }))
+        ? playbackProgress((position) => {
+            shelfStore.updateVideoPlayInfo(item, { resource, episode, position, duration, ended });
+            displayedAt = Date.now();
+            positionChanged = true;
+          })
         : undefined;
-      flushProgress = progress?.flush;
+      function commitPosition() {
+        uploadSeek.cancel();
+        progress?.flush();
+        if (positionChanged) {
+          positionChanged = false;
+          void sync.flushNow();
+        }
+      }
+      flushProgress = commitPosition;
+      let remoteSeek: number | undefined;
+      restorePosition = (position) => {
+        if (!progress || !videoPlayer.value || !videoPlayer.value.paused)
+          return;
+        uploadSeek.cancel();
+        progress.restore(position);
+        positionChanged = false;
+        remoteSeek = position;
+        episode.lastWatchPosition = position;
+        videoPlayer.value.currentTime = position;
+      };
       let lastPlaybackTime: number | undefined;
 
       function maybeUnpinControlsOnProgress(currentTime: number | undefined) {
@@ -312,7 +338,7 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
       videoPlayer.value.on(Events.PAUSE, () => {
         if (isStaleSetup(setupGen))
           return;
-        progress?.flush();
+        commitPosition();
         pinControls();
         lastPlaybackTime = undefined;
       });
@@ -326,6 +352,11 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
         ) {
           return;
         }
+        if (!started && video?.url) {
+          shelfStore.updateVideoPlayInfo(item, { resource, episode });
+          displayedAt = Date.now();
+        }
+        remoteSeek = undefined;
         started = true;
         ended = false;
         recordSourceResult(item.sourceId, 'play', 'playing');
@@ -333,25 +364,28 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
           unpinControls();
       });
 
-      videoPlayer.value.on(Events.PLAYNEXT, () => {
-        if (!isStaleSetup(setupGen))
-          deps.callbacks.onPlayNext();
-      });
       videoPlayer.value.on(Events.VOLUME_CHANGE, () => {
         const v = videoPlayer.value?.volume;
         if (!isStaleSetup(setupGen) && v !== undefined)
           videoVolume.value = v;
       });
       videoPlayer.value.on(Events.RATE_CHANGE, () => {
-        const r = videoPlayer.value?.playbackRate;
-        if (!isStaleSetup(setupGen) && r !== undefined)
-          videoPlaybackRate.value = r;
+        const player = videoPlayer.value;
+        if (isStaleSetup(setupGen) || !player || isHolding(player))
+          return;
+        videoPlaybackRate.value = player.playbackRate;
+        // 倍速侧栏选中后会以 autoHide: false 恢复控件，播放中需重新计时。
+        if (displayStore.isAndroid && !controlsPinned.value && player.isActive)
+          player.focus();
       });
 
       function trackTime() {
         if (isStaleSetup(setupGen) || !videoPlayer.value || activeCastDevice.value || ended)
           return;
         const currentTime = videoPlayer.value.currentTime;
+        if (remoteSeek != null && videoPlayer.value.paused && Math.abs(currentTime - remoteSeek) < 1)
+          return;
+        remoteSeek = undefined;
         if (progress && started && Number.isFinite(currentTime) && currentTime >= 0) {
           const total = videoPlayer.value.duration;
           if (Number.isFinite(total) && total > 0)
@@ -367,7 +401,10 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
         if (isStaleSetup(setupGen))
           return;
         trackTime();
+        // 拖动后立即落本地，连续定位只在最后一次结束后请求云端。
         progress?.flush();
+        if (positionChanged)
+          uploadSeek();
       });
       videoPlayer.value.on(Events.ENDED, () => {
         if (isStaleSetup(setupGen) || activeCastDevice.value || ended)
@@ -377,6 +414,7 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
         if (progress) {
           episode.lastWatchPosition = 0;
           progress.end();
+          commitPosition();
         }
         deps.callbacks.onEnded();
       });
@@ -409,15 +447,20 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
 
     // Android fullscreen hook
     if (displayStore.isAndroid) {
-      videoPlayer.value
-        .getPlugin('fullscreen')
-        .useHooks('fullscreenChange', (plugin: Fullscreen) => {
-          if (isStaleSetup(setupGen))
-            return false;
-          const next = !displayStore.fullScreenMode;
-          displayStore.fullScreenMode = next;
-          plugin.animate(next);
-        });
+      const fullscreen = videoPlayer.value.getPlugin('fullscreen');
+      if (displayStore.fullScreenMode)
+        fullscreen.animate(true);
+      fullscreen.useHooks('fullscreenChange', (plugin: Fullscreen, event?: Event) => {
+        event?.preventDefault();
+        event?.stopPropagation();
+        if (isStaleSetup(setupGen))
+          return false;
+        const next = !displayStore.fullScreenMode;
+        displayStore.fullScreenMode = next;
+        plugin.animate(next);
+        // Android 已由原生层控制横竖屏和系统栏，避免同时触发浏览器全屏。
+        return false;
+      });
     }
   }
 
@@ -440,6 +483,7 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
   }
 
   function resetForRouteSwitch() {
+    displayedAt = 0;
     controlsPinned.value = true;
     destroyVideoPlayer();
   }
@@ -462,20 +506,6 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
     }, { flush: 'sync' });
   }
 
-  /** 启动 watch：视频名称变化时更新 */
-  function setupNameWatch() {
-    watch(
-      [deps.videoItem, deps.playingEpisode],
-      ([newItem, newEpisode]) => {
-        const namePlugin = videoPlayer.value?.getPlugin('videoNamePlugin') as VideoNamePlugin | undefined;
-        if (!namePlugin)
-          return;
-        namePlugin.setVideoName(formatEpisodeTitle(newItem, newEpisode));
-      },
-      { flush: 'post' },
-    );
-  }
-
   function setKeyboardEnabled(enabled: boolean) {
     if (!videoPlayer.value)
       return;
@@ -488,7 +518,12 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
 
   return {
     videoPlayer,
-    showPlaylist,
+    displayedAt: () => displayedAt,
+    restorePosition: (position: number) => restorePosition?.(position),
+    preparePausedSwitch() {
+      flushProgress = undefined;
+      startPaused = true;
+    },
     controlsPinned,
     pinControls,
     unpinControls,
@@ -496,7 +531,6 @@ export function useXgVideoPlayer(deps: VideoPlayerDeps) {
     resetForRouteSwitch,
     initPlayerShell,
     setupSrcWatch,
-    setupNameWatch,
     setKeyboardEnabled,
   };
 }

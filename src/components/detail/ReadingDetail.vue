@@ -5,6 +5,7 @@ import ContentState from '@/components/ContentState.vue';
 import MNavBar from '@/components/header/MNavBar.vue';
 import { router } from '@/router';
 import { chapterPages } from '@/utils/chapterDirectory';
+import { scrollToCenter, vSwap } from '@/utils/motion';
 import DetailHeader from './DetailHeader.vue';
 
 const props = defineProps<{
@@ -60,7 +61,7 @@ async function locate() {
   await nextTick();
   selectCurrentPage();
   await nextTick();
-  directory.value?.querySelector<HTMLElement>('[aria-current="step"]')?.scrollIntoView({ block: 'center' });
+  scrollToCenter(directory.value?.querySelector<HTMLElement>('[aria-current="step"]'));
 }
 
 function read() {
@@ -96,9 +97,14 @@ function read() {
                 {{ current ? '继续阅读' : '开始阅读' }}
               </van-button>
               <van-button
-                size="small" :icon="inShelf ? 'success' : 'plus'"
+                size="small"
                 @click="inShelf ? router.push({ name: comic ? 'ComicShelf' : 'BookShelf' }) : emit('add')"
               >
+                <template #icon>
+                  <Transition name="media-icon">
+                    <van-icon :key="Number(inShelf)" :name="inShelf ? 'success' : 'plus'" />
+                  </Transition>
+                </template>
                 {{ inShelf ? '已加书架' : '加入书架' }}
               </van-button>
               <van-button size="small" :disabled="!chapters.length" @click="emit('download')">
@@ -112,7 +118,7 @@ function read() {
                 目录 <span class="media-count ml-1">{{ query ? `${matches.count} / ` : '' }}{{ chapters.length }} {{ unit }}</span>
               </h2>
               <button v-if="chapters.length" class="media-action" @click="descending = !descending">
-                <van-icon :name="descending ? 'descending' : 'ascending'" />{{ descending ? '倒序' : '正序' }}
+                <van-icon :key="Number(descending)" class="media-reveal" :name="descending ? 'descending' : 'ascending'" />{{ descending ? '倒序' : '正序' }}
               </button>
               <van-search v-if="chapters.length" v-model="query" placeholder="搜索章节名称" aria-label="搜索章节" />
             </div>
@@ -130,7 +136,7 @@ function read() {
             <ContentState v-if="!chapters.length && failed" title="未获取到目录" error action="重试" @action="emit('retry')" />
             <ContentState v-else-if="!chapters.length" :title="preview ? '暂无章节' : '正在加载目录'" :loading="!preview" />
             <ContentState v-else-if="!matches.count" title="没有匹配的章节" action="清除搜索" @action="query = ''" />
-            <div v-else class="chapters">
+            <div v-else v-swap="[page, descending, query]" class="chapters media-reveal">
               <button
                 v-for="chapter in visible" :key="chapter.id" class="chapter"
                 :disabled="preview" :title="chapter.title" :aria-current="chapter.id === current?.id ? 'step' : undefined"

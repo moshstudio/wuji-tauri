@@ -3,6 +3,7 @@ import type { DownloadTask } from '@/store/download/types';
 import { computed, inject } from 'vue';
 import { DownloadManagerKey } from '@/composables/useDownloadManager';
 import { downloadState } from '@/store/download/progress';
+import { vSwap } from '@/utils/motion';
 
 const props = defineProps<{ task: DownloadTask }>();
 const {
@@ -30,9 +31,14 @@ const status = computed(() => ({
   completed: '已完成',
   unknown: '未知状态',
 })[state.value]);
+const issue = computed(() => state.value === 'paused' || state.value === 'failed'
+  ? downloadStore.getVideoResumeIssue(props.task)
+  : undefined);
 const action = computed(() => {
   if (state.value === 'downloading' || state.value === 'pending')
     return { icon: 'pause', label: '暂停' };
+  if (issue.value?.kind === 'disabled' || issue.value?.kind === 'incomplete')
+    return undefined;
   if (state.value === 'failed')
     return { icon: 'replay', label: '重试' };
   if (state.value === 'paused')
@@ -69,7 +75,7 @@ const detail = computed(() => {
         </button>
       </div>
     </div>
-    <div class="progress flex flex-wrap items-center gap-2 text-[13px] tabular-nums">
+    <div v-swap="state" class="progress flex flex-wrap items-center gap-2 text-[13px] tabular-nums">
       <span class="shrink-0 text-[--status]">{{ status }}</span>
       <span class="min-w-0 flex-1 truncate">{{ state === 'completed' ? '' : getTaskProgressText(task) }}</span>
       <span v-if="remaining" class="shrink-0">剩余{{ remaining }}</span>
@@ -86,8 +92,19 @@ const detail = computed(() => {
       </template>
       <span v-else class="tabular-nums">{{ percent }}%</span>
     </div>
-    <van-progress v-if="state !== 'completed'" class="mt-2" :percentage="percent" :show-pivot="false" color="var(--status)" track-color="var(--van-border-color)" />
-    <details v-if="state === 'failed'" class="mt-2" @dblclick.stop>
+    <Transition name="media-float">
+      <van-progress v-if="state !== 'completed'" class="mt-2" :percentage="percent" :show-pivot="false" color="var(--status)" track-color="var(--van-border-color)" />
+    </Transition>
+    <div v-if="issue" class="resume-issue mt-2 flex flex-wrap items-center gap-x-3 gap-y-1" @dblclick.stop>
+      <span class="min-w-0 break-all">{{ issue.message }}</span>
+      <button
+        v-if="issue.kind === 'disabled'" class="media-action text-[--van-primary-color]"
+        :disabled="busy" @click="handleAction(task, issue.sourceId)"
+      >
+        启用并继续下载
+      </button>
+    </div>
+    <details v-else-if="state === 'failed'" class="mt-2" @dblclick.stop>
       <summary class="-ml-2 w-fit cursor-pointer rounded-lg px-2 py-1.5 text-[13px]">
         失败原因
       </summary>
@@ -114,7 +131,7 @@ article { --status: var(--van-primary-color); border-bottom: 1px solid var(--van
   .commands { grid-area: 1 / 3 / 3; justify-self: end; }
   .progress { grid-area: 1 / 2; margin: 0; }
   .van-progress { grid-area: 2 / 2; }
-  details { grid-column: 1 / -1; }
+  details, .resume-issue { grid-column: 1 / -1; }
   article[data-state="completed"] .progress { grid-row: 1 / 3; }
 }
 article[data-state="completed"] { --status: var(--van-success-color); }

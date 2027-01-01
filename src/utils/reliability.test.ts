@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { it } from 'node:test'; // eslint-disable-line test/no-import-node-test
+import { it } from 'node:test';
 import { sendWithTimeout } from '../../packages/fetch/src/sendWithTimeout';
 import { askDownloadChoice, downloadOptions, finishDownloadChoice } from '../store/download/conflict';
 import { resolveDownloadPlaylist, resolveSingleEpisode } from '../store/download/selection';
 import { finishCollection, missingChunks, uniqueCollectionName } from '../store/download/utils';
+import { videoResumeIssue } from '../store/download/videoResume';
 import { beginListRequest, listAction } from './sourceListRequest';
 
 it('rejects missing episodes despite duplicate or unrelated indexes', async () => {
@@ -135,6 +136,41 @@ it('does not restart on dismissal or a second request', async () => {
   assert.equal(await active, 'cancel');
   assert.deepEqual(downloadOptions('occupied').actions.map(a => a.value), ['copy']);
   assert.deepEqual(downloadOptions('failed').actions.map(a => a.value), ['resume', 'view', 'restart']);
+});
+
+it('identifies disabled video subscriptions before resuming a single episode or collection', () => {
+  const disabled = (id: string) => {
+    assert.equal(id, 'original');
+    return { name: '测试源', issue: 'disabled' as const };
+  };
+  const task = { id: 'video_coll_old', sourceId: 'original', extra: { videoId: 'video' } };
+  const single = { ...task, id: 'video_single', extra: { ...task.extra, episodeId: 'episode' } };
+  assert.deepEqual(videoResumeIssue(task, disabled, () => false), {
+    kind: 'disabled',
+    message: '视频源「测试源」已禁用',
+    sourceId: 'original',
+  });
+  assert.equal(videoResumeIssue(single, disabled, () => true)?.kind, 'disabled');
+  const enabled = () => ({ name: '测试源' });
+  assert.equal(videoResumeIssue(single, enabled, () => true), undefined);
+  assert.equal(videoResumeIssue(task, enabled, () => true), undefined);
+});
+
+it('distinguishes missing video metadata, removed sources and temporarily unavailable sources', () => {
+  const task = { id: 'video_coll_1', sourceId: 's', extra: { videoId: 'v' } };
+  const check = (input: Parameters<typeof videoResumeIssue>[0]) =>
+    videoResumeIssue(input, () => ({ name: '', issue: 'missing' }), () => false);
+  assert.equal(check(task)?.kind, 'missing');
+  assert.equal(check({ ...task, extra: {} })?.kind, 'incomplete');
+  assert.equal(check({ ...task, sourceId: '' })?.kind, 'incomplete');
+  assert.equal(check({
+    ...task,
+    id: 'video_1',
+    extra: { episodeId: 'e' },
+  })?.kind, 'incomplete');
+  assert.equal(videoResumeIssue(task, () => ({ name: '测试源' }), () => false)?.kind, 'unavailable');
+  for (const id of ['video_direct', 'video_coll_1_sub_2', 'music_1'])
+    assert.equal(check({ ...task, id }), undefined);
 });
 
 it('never falls back to another line or episode when resuming a video', () => {

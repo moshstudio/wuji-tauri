@@ -1,7 +1,8 @@
-import type { VideoItem, VideoResource, VideoSource } from '@wuji-tauri/source-extension';
+import type { VideoItem, VideoResource, VideoSource, VideoUrlMap } from '@wuji-tauri/source-extension';
 import type { DownloadTask } from '../types';
 import { sanitizePathName } from '@/utils';
 import { alignVideoUrlForDownload } from '@/utils/videoDownloadProxy';
+import { isHlsVideoSource } from '@/utils/videoPlaybackProxy';
 import { resolveVideoEpisodeUrl } from '@/utils/videoPlayResolver';
 import { useStore } from '../../store';
 import { resolveEpisodes } from '../selection';
@@ -12,15 +13,16 @@ async function dispatchEpisodeChunkDownload(params: {
   index: number;
   episodeTitle: string;
   saveRootPath: string;
-  url: string;
-  headers?: Record<string, string>;
+  target: VideoUrlMap;
 }) {
-  const { taskId, index, episodeTitle, saveRootPath, url, headers = {} } = params;
+  const { taskId, index, episodeTitle, saveRootPath, target } = params;
+  const { url } = target;
+  const headers = target.headers ?? {};
   const safeEpisodeTitle = sanitizePathName(episodeTitle, {
     removeSpaces: false,
   });
 
-  if (url.toLowerCase().includes('.m3u8')) {
+  if (isHlsVideoSource(target)) {
     console.log(
       `[VideoFetcher] Dispatching M3U8 chunk download for: ${episodeTitle}`,
     );
@@ -116,130 +118,42 @@ export async function doRunVideoCollectionFetcher(
       `[VideoFetcher] Processing ${i + 1}/${totalEpisodes}: ${episode.title}`,
     );
 
-    try {
-      // 1) 首次：按初始链接下载（不走 WebView，避免额外开销）
-      const {
-        raw: firstRaw,
-        resolved: firstAttemptUrlMap,
-        webviewUsed: firstWebviewUsed,
-      } = await resolveVideoEpisodeUrl({
-        source,
-        video,
-        resource,
-        episode,
-        videoPlay: (s, v, r, e) => store.videoPlay(s, v, r, e),
-        allowWebviewFallback: false,
-      });
-
-      if (firstAttemptUrlMap.isLive) {
-        console.warn(`[VideoFetcher] Skipping live stream: ${episode.title}`);
-        continue;
-      }
-
+    // 首次直连，失败后再启用 WebView 解析；两次采用相同的代理和媒体类型判断。
+    for (const allowWebviewFallback of [false, true]) {
+      if (!isTaskRunning(deps.getTasks(), taskId))
+        return;
       try {
-        const firstDownloadTarget = await alignVideoUrlForDownload(
-          firstAttemptUrlMap,
-          {
-            pageUrl: firstRaw.url,
-            webviewUsed: firstWebviewUsed,
-          },
-        );
+        const { raw, resolved, webviewUsed } = await resolveVideoEpisodeUrl({
+          source,
+          video,
+          resource,
+          episode,
+          videoPlay: (s, v, r, e) => store.videoPlay(s, v, r, e),
+          allowWebviewFallback,
+        });
+        if (resolved.isLive)
+          break;
+        const target = await alignVideoUrlForDownload(resolved, { pageUrl: raw.url, webviewUsed });
+        if (!isTaskRunning(deps.getTasks(), taskId))
+          return;
         await dispatchEpisodeChunkDownload({
           taskId,
           index: i,
           episodeTitle,
           saveRootPath: taskInStore?.savePath || video.title || 'video',
-          url: firstDownloadTarget.url,
-          headers: firstDownloadTarget.headers || {},
+          target,
         });
+        break;
       }
-      catch (firstError) {
+      catch (error) {
         if (!isTaskRunning(deps.getTasks(), taskId))
-          return; // 如果是由于暂停导致的，直接停止 fetcher
-        console.warn(
-          `[VideoFetcher] First attempt failed for ${episode.title}, refetching playable url...`,
-          firstError,
-        );
-
-        // 2) 失败后：重新获取 URL，并走完整播放解析链路（含 WebView）
-        try {
-          const {
-            raw: retryRaw,
-            resolved: retryUrlMap,
-            webviewUsed: retryWebviewUsed,
-          } = await resolveVideoEpisodeUrl({
-            source,
-            video,
-            resource,
-            episode,
-            videoPlay: (s, v, r, e) => store.videoPlay(s, v, r, e),
-            allowWebviewFallback: true,
-          });
-
-          if (retryUrlMap.isLive)
-            continue;
-          const retryDownloadTarget = await alignVideoUrlForDownload(
-            retryUrlMap,
-            {
-              pageUrl: retryRaw.url,
-              webviewUsed: retryWebviewUsed,
-            },
-          );
-          await dispatchEpisodeChunkDownload({
-            taskId,
-            index: i,
-            episodeTitle,
-            saveRootPath: taskInStore?.savePath || video.title || 'video',
-            url: retryDownloadTarget.url,
-            headers: retryDownloadTarget.headers || {},
-          });
-        }
-        catch (retryError) {
-          console.error(
-            `[VideoFetcher] Retry attempt failed for episode ${episode.title}:`,
-            retryError,
-          );
-          if (!isTaskRunning(deps.getTasks(), taskId))
-            return; // 如果是由于暂停导致的，直接停止 fetcher
-        }
+          return;
+        console.warn('[VideoFetcher] 下载剧集失败', episode.title, error);
       }
-    }
-    catch (e) {
-      console.error(`[VideoFetcher] Episode ${episode.title} failed:`, e);
-      // 不再标记全局 Error 以免中断循环，只记录日志
     }
   }
 
   await finishCollection(taskId, totalEpisodes, deps);
-}
-
-export function getVideoSavePath(video: { id: string; title: string }, playUrl: string, episode?: { id: string; title: string }) {
-  const videoId = sanitizePathName(video.id, { removeSpaces: true });
-  const seriesTitle = sanitizePathName(video.title || videoId, {
-    removeSpaces: false,
-  });
-  const itemTitle = episode
-    ? sanitizePathName(episode.title, { removeSpaces: false })
-    : seriesTitle;
-
-  let ext = '.mp4';
-  if (playUrl.toLowerCase().includes('.m3u8')) {
-    ext = '.ts'; // M3U8 本质是 MPEG-TS 流，拼接产物应保存为 .ts
-  }
-  else {
-    try {
-      const urlWithoutQuery = playUrl.split('?')[0];
-      const lastDot = urlWithoutQuery.lastIndexOf('.');
-      if (lastDot > urlWithoutQuery.lastIndexOf('/')) {
-        const detectedExt = urlWithoutQuery.substring(lastDot).toLowerCase();
-        const videoExts = ['.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.ts'];
-        if (videoExts.includes(detectedExt))
-          ext = detectedExt;
-      }
-    }
-    catch (e) {}
-  }
-  return `${seriesTitle}/${itemTitle}${ext}`;
 }
 
 export function getVideoCollectionSavePath(video: VideoItem) {

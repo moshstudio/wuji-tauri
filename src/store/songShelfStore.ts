@@ -79,6 +79,7 @@ export const useSongShelfStore = defineStore('songShelfStore', () => {
 
   const enqueueSongShelf = (shelf: SongShelf) => {
     const now = Date.now();
+    Object.assign(shelf, { _modifiedAt: now });
     if (shelf.type === SongShelfType.like) {
       enqueueOp({
         type: SyncTypes.SongShelf,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { TabsInstance } from 'vant';
 import hljs from 'highlight.js/lib/core';
 import css from 'highlight.js/lib/languages/css';
 import javascript from 'highlight.js/lib/languages/javascript';
@@ -7,7 +8,7 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import html from 'highlight.js/lib/languages/xml';
 import { Marked } from 'marked';
 import { markedHighlight } from 'marked-highlight';
-import { computed, nextTick, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { guideCommonMD } from './guides';
 import 'github-markdown-css/github-markdown-dark.css';
 import 'highlight.js/styles/github-dark.css'; // 代码块的黑暗主题
@@ -40,6 +41,7 @@ interface Props {
 }
 
 const show = defineModel<boolean>('show');
+const tabs = ref<TabsInstance>();
 
 const htmlContent = computed(() => {
   return marked.parse(props.content);
@@ -96,39 +98,42 @@ defineExpose({
 </script>
 
 <template>
-  <div
-    v-if="show"
-    class="relative flex h-full w-[30%] flex-shrink-0 flex-col overflow-hidden"
-  >
+  <Transition name="media-side" @after-enter="tabs?.resize()">
     <div
-      class="flex h-[40px] flex-shrink-0 items-center justify-between border-b border-gray-200 text-[--van-text-color]"
+      v-if="show"
+      class="relative flex h-full w-[30%] flex-shrink-0 flex-col overflow-hidden"
     >
-      <div class="text-base font-semibold">
-        {{ title }}
+      <div
+        class="flex h-[40px] flex-shrink-0 items-center justify-between border-b border-gray-200 text-[--van-text-color]"
+      >
+        <div class="text-base font-semibold">
+          {{ title }}
+        </div>
+        <van-icon name="cross" class="van-haptics-feedback p-2" @click="close" />
       </div>
-      <van-icon name="cross" class="van-haptics-feedback p-2" @click="close" />
-    </div>
 
-    <!-- Markdown内容区域 -->
-    <van-tabs
-      shrink
-      animated
-      class="markdown-tab flex h-full w-full flex-col overflow-hidden bg-[black]"
-    >
-      <van-tab title="示例">
-        <div
-          class="markdown-body github-markdown-dark flex-1 overflow-auto p-4"
-          v-html="htmlContent"
-        />
-      </van-tab>
-      <van-tab title="通用函数">
-        <div
-          class="markdown-body github-markdown-dark flex-1 overflow-auto p-4"
-          v-html="marked.parse(guideCommonMD)"
-        />
-      </van-tab>
-    </van-tabs>
-  </div>
+      <!-- Markdown内容区域 -->
+      <van-tabs
+        ref="tabs"
+        shrink
+        animated
+        class="markdown-tab flex h-full w-full flex-col overflow-hidden bg-[black]"
+      >
+        <van-tab title="示例">
+          <div
+            class="markdown-body github-markdown-dark flex-1 overflow-auto p-4"
+            v-html="htmlContent"
+          />
+        </van-tab>
+        <van-tab title="通用函数">
+          <div
+            class="markdown-body github-markdown-dark flex-1 overflow-auto p-4"
+            v-html="marked.parse(guideCommonMD)"
+          />
+        </van-tab>
+      </van-tabs>
+    </div>
+  </Transition>
 </template>
 
 <style lang="less" scoped>

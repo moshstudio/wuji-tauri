@@ -6,6 +6,7 @@ Default permissions for the plugin
 
 - `allow-ping`
 - `allow-fetch`
+- `allow-shutdown`
 
 ## Permission Table
 
@@ -64,6 +65,32 @@ Enables the ping command without any pre-configured scope.
 <td>
 
 Denies the ping command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`mywebview:allow-shutdown`
+
+</td>
+<td>
+
+Enables the shutdown command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`mywebview:deny-shutdown`
+
+</td>
+<td>
+
+Denies the shutdown command without any pre-configured scope.
 
 </td>
 </tr>

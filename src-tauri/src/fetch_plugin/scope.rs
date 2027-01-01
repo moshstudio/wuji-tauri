@@ -2,16 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Deserializer};
-use url::Url;
-use urlpattern::{UrlPattern, UrlPatternMatchInput};
+use urlpattern::UrlPattern;
 
 #[allow(rustdoc::bare_urls)]
 #[derive(Debug)]
 pub struct Entry {
-    pub url: UrlPattern,
+    _url: UrlPattern,
 }
 
 fn parse_url_pattern(s: &str) -> Result<UrlPattern, urlpattern::quirks::Error> {
@@ -51,7 +48,7 @@ impl<'de> Deserialize<'de> for Entry {
                 EntryRaw::Object { url } => url,
             };
             Ok(Entry {
-                url: parse_url_pattern(&url).map_err(|e| {
+                _url: parse_url_pattern(&url).map_err(|e| {
                     serde::de::Error::custom(format!("`{}` is not a valid URL pattern: {e}", url))
                 })?,
             })
@@ -61,7 +58,7 @@ impl<'de> Deserialize<'de> for Entry {
 
 #[cfg(test)]
 mod tests {
-    use std::{str::FromStr, sync::Arc};
+    use std::str::FromStr;
 
     use super::Entry;
 
@@ -70,7 +67,7 @@ mod tests {
 
         fn from_str(s: &str) -> Result<Self, Self::Err> {
             let pattern = super::parse_url_pattern(s)?;
-            Ok(Self { url: pattern })
+            Ok(Self { _url: pattern })
         }
     }
 

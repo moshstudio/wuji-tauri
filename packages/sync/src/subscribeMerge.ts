@@ -17,6 +17,7 @@ export interface SubscribeSyncFlagItem {
 
 export interface SubscribeSyncMeta {
   intent?: SubscribeSyncIntent;
+  reimport?: boolean;
   flagItems?: SubscribeSyncFlagItem[];
   packDisable?: boolean;
   packDisableUpdatedAt?: number;
@@ -32,6 +33,7 @@ export interface SubscribeTomb {
 
 interface SubscribeLike {
   url?: string;
+  reimportedAt?: number;
   disable?: boolean;
   permissions?: string[];
   contentUpdatedAt?: number;
@@ -262,8 +264,11 @@ export function applySubscribeUpsert(params: {
   const inVer = subscribeVersion(incomingClean);
 
   if (!local) {
-    if (tomb && (meta.intent === 'flags' || inVer <= tomb.version))
-      return { source: null, tomb };
+    if (tomb) {
+      const restoredAt = mode === 'snapshot' ? Number(incomingClean.reimportedAt || 0) : meta.reimport ? incomingTs : 0;
+      if (meta.intent === 'flags' || inVer < tomb.version || (inVer === tomb.version && restoredAt <= tomb.deletedAt))
+        return { source: null, tomb };
+    }
     incomingClean.contentUpdatedAt
       = Number(meta.contentUpdatedAt || incomingClean.contentUpdatedAt || incomingTs);
     return { source: incomingClean, tomb: undefined };

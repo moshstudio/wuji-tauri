@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ButtonSize } from 'vant';
+import { vSwap } from '@/utils/motion';
 
 withDefaults(
   defineProps<{
@@ -20,11 +21,8 @@ withDefaults(
 
 <template>
   <div class="flex items-center justify-center">
-    <van-button v-if="isAdded" :size="size" type="primary" @click="addedClick">
-      {{ addedText }}
-    </van-button>
-    <van-button v-else :size="size" type="primary" @click="addClick">
-      {{ addText }}
+    <van-button :size="size" type="primary" @click="isAdded ? addedClick() : addClick()">
+      <span v-swap="isAdded">{{ isAdded ? addedText : addText }}</span>
     </van-button>
   </div>
 </template>

@@ -6,6 +6,7 @@ import { showFailToast } from 'vant';
 import { SourceType } from '@/types';
 import { tryCatchProxy } from '@/utils';
 import { createSharedTask } from '@/utils/sharedTask';
+import { marketFailureReason } from '@/utils/subscribeSourceUpdate';
 import { showVipDialog } from '@/utils/vip';
 import { useServerStore } from './serverStore';
 
@@ -57,24 +58,28 @@ export const useExtensionStore = defineStore('extension', () => {
   const sourceClasses = new Map<string, Extension>();
   const loading = createSharedTask<string, Extension | null>();
 
-  async function fetchCode(item: SourceItem) {
+  async function fetchCode(item: SourceItem, onFailure?: (reason: string) => void, signal?: AbortSignal) {
     if (item.url.startsWith('http')) {
-      const response = await fetch(item.url);
+      const response = await fetch(item.url, { signal });
       if (!response.ok)
         throw new Error(String(response.status));
       return response.text();
     }
     return serverStore.sendRequest<string | undefined>(
       item.url,
-      { silent: true },
+      { silent: true, marketRead: true, signal },
       async response => (await response.json()).code,
       async (response, context) => {
+        if (signal)
+          throw new Error(response?.status ? `HTTP ${response.status}` : 'network error');
         if (context?.guestUnauthorized) {
+          onFailure?.('请先登录');
           showFailToast('请先登录');
           return undefined;
         }
         const error = await response?.json().catch(() => ({}));
-        const message = error?.message || `加载 ${item.name} 失败`;
+        const message = marketFailureReason(response?.status, error?.message);
+        onFailure?.(message);
         if (typeof message === 'string' && message.includes('专属源'))
           void showVipDialog(message, '专属源');
         else
@@ -84,7 +89,18 @@ export const useExtensionStore = defineStore('extension', () => {
     );
   }
 
-  const getSourceClass = async (item: SourceItem): Promise<Extension | null> => {
+  // 检测独立加载实例，避免同 ID 的订阅包共享脚本，也不影响正在使用的扩展。
+  async function createCheckExtension(item: SubscribeItem, signal: AbortSignal) {
+    const code = item.code || await fetchCode(item, undefined, signal);
+    if (!code || signal.aborted)
+      return;
+    const extension = await createExtension(item.type, code);
+    if (extension)
+      extension.codeString = code;
+    return extension;
+  }
+
+  const getSourceClass = async (item: SourceItem, onFailure?: (reason: string) => void): Promise<Extension | null> => {
     const idKey = ('_id' in item ? item._id : item.id) || item.url;
     const cached = sourceClasses.get(idKey);
     if (cached)
@@ -92,7 +108,7 @@ export const useExtensionStore = defineStore('extension', () => {
 
     return loading.run(idKey, async (current) => {
       try {
-        const code = item.code || await fetchCode(item);
+        const code = item.code || await fetchCode(item, onFailure);
         if (!current() || code === undefined)
           return null;
         const instance = await createExtension(item.type, code);
@@ -131,6 +147,7 @@ export const useExtensionStore = defineStore('extension', () => {
 
   return {
     sourceClasses,
+    createCheckExtension,
     getSourceClass,
     deleteSourceClass,
   };

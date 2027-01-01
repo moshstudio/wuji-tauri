@@ -23,7 +23,7 @@ const category = ref(marketCategories.find(c => c.value === router.currentRoute.
 const importState = ref<MarketQuery['state']>('all');
 const imported = computed(() => new Set(subscribeStore.subscribeSources.map(s => s.detail.id)));
 const isFreshing = ref(false);
-const pending = ref(false);
+const pending = ref(true);
 const failed = ref(false);
 const showDetailSheet = ref(false);
 const showDetailSource = ref<MarketSource>();

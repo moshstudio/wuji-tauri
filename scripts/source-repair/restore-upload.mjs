@@ -1,14 +1,15 @@
+import { existsSync } from 'node:fs';
 /**
  * 将 fixed-restore/ 重新 POST 回原 source 包。
  * 默认 dry-run；加 --execute 才上传。
  */
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-import { extractAccessToken } from './lib/token.mjs';
 import { apiPost } from './lib/api.mjs';
+import { extractAccessToken } from './lib/token.mjs';
 
 const RUN_DATE = process.env.SOURCE_REPAIR_DATE || '2026-11-26';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,10 +20,12 @@ const LOG_PATH = path.join(OUT_ROOT, 'restore-upload-log.json');
 const execute = process.argv.includes('--execute');
 
 async function main() {
-  if (!existsSync(CANDIDATES_PATH)) throw new Error(`缺少 ${CANDIDATES_PATH}`);
+  if (!existsSync(CANDIDATES_PATH))
+    throw new Error(`缺少 ${CANDIDATES_PATH}`);
   const { candidates } = JSON.parse(await readFile(CANDIDATES_PATH, 'utf8'));
   const token = await extractAccessToken();
-  if (!token) throw new Error('无 accessToken');
+  if (!token)
+    throw new Error('无 accessToken');
 
   console.log(
     execute
@@ -64,7 +67,8 @@ async function main() {
       entry.status = 'ok';
       entry.newContentId = created?._id || created?.id;
       console.log(`  OK ${item.contentName} -> ${entry.newContentId}`);
-    } catch (err) {
+    }
+    catch (err) {
       entry.status = 'error';
       entry.error = err instanceof Error ? err.message : String(err);
       console.error(`  FAIL ${item.contentName}: ${entry.error}`);

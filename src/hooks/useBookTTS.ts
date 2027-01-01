@@ -1,6 +1,7 @@
 import { onMountedOrActivated } from '@vant/use';
 import { onBeforeUnmount, watch, watchPostEffect } from 'vue';
 import { useTTSStore } from '@/store';
+import { findSpeechParagraph } from '@/utils/tts/paragraphs';
 
 // 使用原有文本节点标记当前词，不拆分段落或触发整页重新排版。
 export function useSpeakingWord(target: () => HTMLElement | undefined | null, start = () => 0) {
@@ -42,14 +43,23 @@ export function useBookTTS(options: {
 
   function playParagraph(index: number, offset = 0) {
     const chapterId = options.chapterId();
-    const content = options.textAt(index);
-    if (!chapterId || !content)
+    if (!chapterId || !options.chapterContent())
       return;
-    void tts.playVoice({ chapterId, title: options.title(), index, content }, offset);
-    for (let i = index + 1; i <= index + 2; i++) {
-      const next = options.textAt(i);
-      if (next)
-        void tts.generateVoice(next);
+    const current = findSpeechParagraph(options.textAt, index, offset);
+    if (!current) {
+      // 从章末分隔线开始听时，也要让下一章加载后的监听器接着读。
+      tts.isReading = true;
+      options.nextChapter();
+      return;
+    }
+    void tts.playVoice({ chapterId, title: options.title(), index: current.index, content: current.content }, current.offset);
+    let cursor = current.index + 1;
+    for (let i = 0; i < 2; i++) {
+      const next = findSpeechParagraph(options.textAt, cursor);
+      if (!next)
+        break;
+      void tts.generateVoice(next.content);
+      cursor = next.index + 1;
     }
   }
 
@@ -67,7 +77,8 @@ export function useBookTTS(options: {
     unregister = tts.registerReader({
       next: options.nextChapter,
       prev() {
-        if ((tts.speakingParagraph?.index ?? 0) > 0)
+        const first = findSpeechParagraph(options.textAt, 0);
+        if (first && (tts.speakingParagraph?.index ?? 0) > first.index)
           playParagraph(0);
         else
           options.prevChapter();
@@ -75,11 +86,7 @@ export function useBookTTS(options: {
       ended(paragraph) {
         if (paragraph.chapterId !== options.chapterId())
           return;
-        const next = paragraph.index + 1;
-        if (options.textAt(next))
-          playParagraph(next);
-        else
-          options.nextChapter();
+        playParagraph(paragraph.index + 1);
       },
     });
   });

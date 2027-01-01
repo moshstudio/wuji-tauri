@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { PhotoItem, PlaylistInfo, VideoItem } from '@wuji-tauri/source-extension';
+import { useElementVisibility } from '@vueuse/core';
 import { LoadImage } from '@wuji-tauri/components';
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { mediaKinds } from '@/utils/discovery';
 
 const props = defineProps<
@@ -9,6 +10,11 @@ const props = defineProps<
   | { kind: 'video'; item: VideoItem }
   | { kind: 'playlist'; item: PlaylistInfo }
 >();
+
+// 由卡片控制懒加载，避免 Vant 在组件外创建无法随列表卸载取消的预加载请求。
+const cover = ref<HTMLElement>();
+const visible = useElementVisibility(cover, { rootMargin: '200px' });
+const loadedCover = ref<string>();
 
 const poster = computed(() => {
   if (props.kind === 'playlist') {
@@ -44,8 +50,12 @@ const poster = computed(() => {
 
 <template>
   <button type="button" class="poster-card media-card" :title="poster.title || undefined" :aria-label="poster.title ? undefined : mediaKinds[kind].label">
-    <span class="poster-cover" :class="{ 'playlist-cover': kind === 'playlist' }" :style="{ '--accent': mediaKinds[kind].color }">
-      <LoadImage v-if="poster.cover" :src="poster.cover" :headers="poster.headers" width="100%" height="100%" fit="cover" lazy-load>
+    <span ref="cover" class="poster-cover" :class="{ 'playlist-cover': kind === 'playlist' }" :style="{ '--accent': mediaKinds[kind].color }">
+      <LoadImage
+        v-if="poster.cover && (visible || loadedCover === poster.cover)"
+        :key="poster.cover" :src="poster.cover" :headers="poster.headers" width="100%" height="100%" fit="cover" poster reveal-cover
+        @load="loadedCover = poster.cover"
+      >
         <template #error><van-icon :name="mediaKinds[kind].icon" size="26" /></template>
       </LoadImage>
       <van-icon v-else :name="mediaKinds[kind].icon" size="26" />

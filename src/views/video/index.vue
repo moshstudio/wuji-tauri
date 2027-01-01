@@ -2,6 +2,7 @@
 import type { VideoItem } from '@wuji-tauri/source-extension';
 import type { VideoSource } from '@/types';
 import type { VideoHistory } from '@/types/video';
+import { hasTruncatedCovers } from '@wuji-tauri/source-extension/video/legacyCovers.ts';
 import { storeToRefs } from 'pinia';
 import { showConfirmDialog, showLoadingToast, showToast } from 'vant';
 import { ref } from 'vue';
@@ -31,7 +32,8 @@ const recommend = listAction(
   async (signal: AbortSignal, force: boolean = false) => {
     await Promise.all(
       videoSources.value.map(async (source) => {
-        if (!shouldLoadHomeRecommend(source.item.id, source.list, force))
+        const cached = hasTruncatedCovers(source.item.id, source.list) ? undefined : source.list;
+        if (!shouldLoadHomeRecommend(source.item.id, cached, force))
           return;
         if (signal.aborted)
           return;

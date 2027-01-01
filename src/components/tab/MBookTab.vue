@@ -1,17 +1,15 @@
 <script setup lang="ts">
-import type {
-  BookItem,
-  BookList,
-} from '@wuji-tauri/source-extension';
+import type { BookItem } from '@wuji-tauri/source-extension';
 import type { BookSource } from '@/types';
 import { MBookCard } from '@wuji-tauri/components';
 import { storeToRefs } from 'pinia';
-import { reactive, ref, watch } from 'vue';
 import ContentState from '@/components/ContentState.vue';
 import MediaGrid from '@/components/grid/MediaGrid.vue';
 import MediaSkeleton from '@/components/grid/MediaSkeleton.vue';
 import MPagination from '@/components/pagination/MPagination.vue';
 import { useDisplayStore } from '@/store';
+
+import { useSourceTabs } from './useSourceTabs';
 
 const props = defineProps<{
   source: BookSource;
@@ -26,62 +24,11 @@ const props = defineProps<{
 const displayStore = useDisplayStore();
 const { paginationPosition } = storeToRefs(displayStore);
 
-const active = ref(0);
-
-const loadingMap = reactive(new Set<number>());
-
-async function load(i: number | string) {
-  if (!props.source.list || !Array.isArray(props.source.list))
-    return;
-  const index = Number(i);
-  if (Number.isNaN(index))
-    return;
-
-  const t = props.source.list[index];
-  if (!t || t.list?.length)
-    return;
-  if (loadingMap.has(index))
-    return;
-
-  loadingMap.add(index);
-  try {
-    await props.toPage(props.source, 1, t.type);
-  }
-  finally {
-    loadingMap.delete(index);
-  }
-}
-
-function changePage(index: number, pageNo?: number) {
-  if (!props.source.list)
-    return;
-  let t: BookList;
-  if (Array.isArray(props.source.list)) {
-    t = props.source.list[index];
-  }
-  else {
-    t = props.source.list;
-  }
-  props.toPage(props.source, pageNo, t.type, true);
-}
+const { active, isTabLoading, load, changePage } = useSourceTabs(props);
 
 function toDetail(item: BookItem) {
   props.toDetail(props.source, item);
 }
-
-watch(
-  () => props.source.list,
-  (list) => {
-    if (!Array.isArray(list))
-      return;
-    // 分类变化后，防止 active 指向无效索引导致内容区表现异常
-    if (active.value >= list.length) {
-      active.value = 0;
-    }
-    load(active.value);
-  },
-  { immediate: true },
-);
 </script>
 
 <template>
@@ -113,7 +60,7 @@ watch(
           :to-page="(page: number) => changePage(index, page)"
         />
       </van-row>
-      <MediaSkeleton v-if="loadingMap.has(index) && !item.list?.length" label="正在加载分类" />
+      <MediaSkeleton v-if="isTabLoading(index) && !item.list?.length" label="正在加载分类" />
       <ContentState v-else-if="!item.list?.length" title="暂无内容" action="重新加载" @action="load(index)" />
       <MediaGrid v-else kind="list">
         <MBookCard

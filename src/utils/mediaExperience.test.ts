@@ -1,13 +1,32 @@
 import type { LineData } from './reader/types';
 import type { DownloadTask } from '@/store/download/types';
 import assert from 'node:assert/strict';
-import { it } from 'node:test'; // eslint-disable-line test/no-import-node-test
+import { it } from 'node:test';
 import { downloadPercent, groupDownloads, matchesDownload, remainingTime } from '@/store/download/progress';
+import { RetryStrategy } from '@/views/video/composables/useRetryStrategy';
 import { findTimelineIndexAtChar, findTimelineIndexAtTime } from './edge-tts/wordTimeline';
 import { lyricIndex, orderedLyrics } from './lyricPosition';
 import { playbackProgress } from './playbackProgress';
 import { wrapParagraph } from './reader/reader-layout';
 import { buildParagraphs, firstVisibleParagraph, indexParagraphPages, paginateLines, readerPageForPosition } from './readerContent';
+import { shouldFastPathWebviewFallback } from './videoMediaType';
+
+it('never opens local media proxies in a background WebView, even after type retries', () => {
+  for (const url of [
+    'http://127.0.0.1:1430/m3u8/%7B%7D/https%3A%2F%2Fcdn.test%2Findex.m3u8',
+    'http://localhost:1431/proxy/_/https%3A%2F%2Fcdn.test%2Fstream',
+  ]) {
+    assert.equal(shouldFastPathWebviewFallback(url), false);
+    const strategy = new RetryStrategy();
+    const src = { url, type: 'm3u8' as const };
+    assert.equal(strategy.decideOnError(src)?.type, 'switch-media-type');
+    assert.equal(strategy.decideOnError(src)?.type, 'switch-media-type');
+    assert.equal(strategy.decideOnError(src), null);
+  }
+  const url = 'https://player.test/watch/1';
+  assert.equal(shouldFastPathWebviewFallback(url), true);
+  assert.deepEqual(new RetryStrategy().decideOnError({ url }), { type: 'webview-fallback', originalUrl: url });
+});
 
 it('persists at most once per interval and flushes the last position on pause and teardown', () => {
   let time = 0;

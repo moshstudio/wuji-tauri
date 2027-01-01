@@ -14,8 +14,6 @@ pub enum Error {
     Zip(#[from] zip::result::ZipError),
     #[error("Task not found: {0}")]
     TaskNotFound(String),
-    #[error("Source unavailable: {0}")]
-    SourceUnavailable(String),
     #[error("Invalid path: {0}")]
     PathError(String),
     #[error("TASK_STOPPED")]

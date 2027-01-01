@@ -5,6 +5,7 @@ import matches from 'validator/lib/matches';
 import { showConfirmDialog, showFailToast } from 'vant';
 import { onDeactivated, reactive, ref, watch } from 'vue';
 import ManagementPage from '@/components/ManagementPage.vue';
+import MotionCollapse from '@/components/MotionCollapse.vue';
 
 const props = defineProps<{
   register: (params: {
@@ -128,22 +129,28 @@ async function sendMail(action: 'reset' | 'verify') {
               </button>
             </template>
           </van-field>
-          <van-field
-            v-if="mode === 'register'" v-model="form.confirmPassword" name="confirmPassword" label="确认密码"
-            :type="reveal ? 'text' : 'password'" placeholder="请再次输入密码" autocomplete="new-password" :rules="confirmPasswordRules"
-          />
+          <MotionCollapse :show="mode === 'register'">
+            <van-field
+              v-model="form.confirmPassword" name="confirmPassword" label="确认密码"
+              :type="reveal ? 'text' : 'password'" placeholder="请再次输入密码" autocomplete="new-password" :rules="confirmPasswordRules"
+            />
+          </MotionCollapse>
         </van-cell-group>
-        <p v-if="mode === 'register'" class="mt-3 text-xs leading-5 text-[--van-text-color-2]">
-          密码至少 6 位，包含大小写字母和数字。注册后请查收验证邮件。
-        </p>
+        <MotionCollapse :show="mode === 'register'">
+          <p class="pt-3 text-xs leading-5 text-[--van-text-color-2]">
+            密码至少 6 位，包含大小写字母和数字。注册后请查收验证邮件。
+          </p>
+        </MotionCollapse>
         <van-button block type="primary" native-type="submit" class="mt-5" :loading="busy === 'submit'" :disabled="!!busy">
           {{ mode === 'login' ? '登录' : '注册' }}
         </van-button>
       </van-form>
       <div class="mt-2 flex items-center justify-between text-sm">
-        <button v-if="mode === 'login'" class="media-action" :disabled="!!busy" @click="sendMail('reset')">
-          忘记密码
-        </button>
+        <Transition name="media-float">
+          <button v-if="mode === 'login'" class="media-action" :disabled="!!busy" @click="sendMail('reset')">
+            忘记密码
+          </button>
+        </Transition>
         <button class="media-action ml-auto" :disabled="!!busy" @click="sendMail('verify')">
           重新发送验证邮件
         </button>

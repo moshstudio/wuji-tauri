@@ -36,22 +36,24 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
   const historyKVStorage = createKVStore('videoHistoryStore');
   const historyStorage = historyKVStorage.storage;
 
-  // 影视收藏⬇️
+  // 监听到 video 的字段和条目上的播放进度，跳过每条线路的分集列表。
   const videoShelf = useAccountData<VideoShelf[]>(
     SyncTypes.VideoShelf,
     'videoShelf',
     [{ ...defaultShelfMeta('videos'), videos: [] }],
     storage,
     1000,
+    5,
   );
 
-  // 阅读历史
+  // 历史记录少了收藏夹和 videos 数组两层。
   const videoHistory = useAccountData<Array<VideoHistory>>(
     SyncTypes.VideoHistory,
     'videoHistory',
     [],
     historyStorage,
     1000,
+    3,
   );
 
   const createVideoShelf = (name: string) => {
@@ -200,6 +202,7 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
     );
     if (video) {
       video.lastReadTime = Date.now();
+      video.lastWatchPosition = options.position ?? options.episode.lastWatchPosition ?? 0;
       video.video.lastWatchEpisodeId = options.episode.id;
       video.video.lastWatchResourceId = options.resource.id;
       if (options.position != null) {
@@ -222,6 +225,7 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
       const newVideo: VideoHistory = {
         _sourceScoped: true,
         video: videoItem,
+        lastWatchPosition: options.position ?? options.episode.lastWatchPosition ?? 0,
         lastReadTime: Date.now(),
       };
       newVideo.video.lastWatchEpisodeId = options.episode.id;
@@ -273,7 +277,7 @@ export const useVideoShelfStore = defineStore('videoShelfStore', () => {
           video.video.lastWatchResourceId = options.resource.id;
           video.lastReadTime = now;
           video.lastWatchTitle = options.episode.title;
-          video.lastWatchPosition = options.position ?? options.episode.lastWatchPosition;
+          video.lastWatchPosition = options.position ?? options.episode.lastWatchPosition ?? 0;
           if (options.position != null) {
             const r = video.video.resources?.find(
               item => item.id === video.video.lastWatchResourceId,

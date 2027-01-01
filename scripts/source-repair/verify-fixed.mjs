@@ -1,14 +1,15 @@
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { installDomShim } from './lib/dom-shim.mjs';
+
+import { testOneContent } from './lib/runner.mjs';
 /**
  * 用默认 15s 超时复测本次 fixed/ 下的脚本，结果写入 reports/retest-fixed.json。
  * pnpm exec tsx --tsconfig scripts/source-repair/tsconfig.runner.json scripts/source-repair/verify-fixed.mjs
  */
 import './lib/register-hooks.mjs';
-import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-import { installDomShim } from './lib/dom-shim.mjs';
-import { testOneContent } from './lib/runner.mjs';
 
 process.on('unhandledRejection', (reason) => {
   console.error('[verify-fixed] unhandledRejection:', reason);
@@ -30,12 +31,13 @@ const MANIFEST_PATH = path.join(OUT_ROOT, 'original', 'manifest.json');
 const OUT_JSON = path.join(OUT_ROOT, 'reports', 'retest-fixed.json');
 
 async function mapPool(items, concurrency, fn) {
-  const results = new Array(items.length);
+  const results = Array.from({ length: items.length });
   let next = 0;
   async function worker() {
     while (true) {
       const i = next++;
-      if (i >= items.length) return;
+      if (i >= items.length)
+        return;
       results[i] = await fn(items[i], i);
     }
   }
@@ -61,11 +63,13 @@ for (const source of manifest.sources || []) {
 const jobs = [];
 const sourceDirs = await readdir(FIXED_DIR, { withFileTypes: true });
 for (const entry of sourceDirs) {
-  if (!entry.isDirectory() || entry.name === 'notes') continue;
+  if (!entry.isDirectory() || entry.name === 'notes')
+    continue;
   const dir = path.join(FIXED_DIR, entry.name);
   const files = await readdir(dir);
   for (const file of files) {
-    if (!file.endsWith('.js')) continue;
+    if (!file.endsWith('.js'))
+      continue;
     const contentId = file.replace(/\.js$/, '');
     const info = meta.get(contentId);
     if (!info) {
@@ -94,9 +98,9 @@ const per = await mapPool(jobs, CONCURRENCY, async (job, index) => {
     sourceId: job.sourceId,
     sourceName: job.sourceName,
   });
-  const passed = rows.filter((row) => row.status === 'passed').length;
-  const failed = rows.filter((row) => row.status === 'failed').length;
-  const skipped = rows.filter((row) => row.status === 'skipped').length;
+  const passed = rows.filter(row => row.status === 'passed').length;
+  const failed = rows.filter(row => row.status === 'failed').length;
+  const skipped = rows.filter(row => row.status === 'skipped').length;
   console.log(`  -> p${passed}/f${failed}/s${skipped}`);
   return { ...job, file: path.relative(OUT_ROOT, job.file).replaceAll('\\', '/'), passed, failed, skipped, results: rows };
 });
@@ -109,5 +113,5 @@ await writeFile(
   'utf8',
 );
 console.log('Wrote', OUT_JSON);
-const ok = per.filter((item) => item.failed === 0 && item.skipped === 0 && item.passed > 0);
+const ok = per.filter(item => item.failed === 0 && item.skipped === 0 && item.passed > 0);
 console.log(`all-passed ${ok.length}/${per.length}`);

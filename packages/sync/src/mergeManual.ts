@@ -18,6 +18,10 @@ function getShelfItemId(item: any, itemKey: ShelfItemKey): string | undefined {
   return undefined;
 }
 
+function recentGroup(local: any, remote: any) {
+  return (local?._modifiedAt || local?.createTime || 0) > (remote?._modifiedAt || remote?.createTime || 0) ? local : remote;
+}
+
 function getItemTime(item: any): number {
   return Number(item?.lastReadTime || item?.createTime || 0);
 }
@@ -72,7 +76,7 @@ export function mergeShelfData(
       itemKey,
       true,
     );
-    mergedMap.set(serverShelf.id, { ...serverShelf, [itemKey]: items });
+    mergedMap.set(serverShelf.id, { ...recentGroup(localShelf, serverShelf), [itemKey]: items });
   });
 
   return discardEmptyDefault(Array.from(mergedMap.values()), itemKey);
@@ -95,7 +99,7 @@ export function mergePhotoShelfData(localData: any[], serverData: any[]) {
       serverShelf.photos?.forEach((photo: any) => {
         photosMap.set(mediaId(photo), photo);
       });
-      mergedMap.set(serverShelf.id, { ...serverShelf, photos: Array.from(photosMap.values()) });
+      mergedMap.set(serverShelf.id, { ...recentGroup(localShelf, serverShelf), photos: Array.from(photosMap.values()) });
       return;
     }
     mergedMap.set(serverShelf.id, serverShelf);
@@ -115,10 +119,11 @@ export function mergeSongShelfData(localData: any, serverData: any) {
     serverShelf.playlist?.list?.list?.forEach((song: any) => {
       songsMap.set(mediaId(song), song);
     });
-    if (serverShelf.playlist?.list) {
-      serverShelf.playlist.list.list = Array.from(songsMap.values());
-    }
-    return serverShelf;
+    const recent = recentGroup(localShelf, serverShelf);
+    const list = recent.playlist?.list || localShelf.playlist?.list || serverShelf.playlist?.list;
+    if (!list)
+      return recent;
+    return { ...recent, playlist: { ...recent.playlist, list: { ...list, list: Array.from(songsMap.values()) } } };
   };
 
   const createShelfMap = new Map();
